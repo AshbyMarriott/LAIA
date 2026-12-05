@@ -22,6 +22,7 @@ class ConversationState:
     target_event_id: str | None = None
     event_snapshot: dict[str, Any] | None = None
     pending_slots: dict[str, Any] | None = None
+    original_message: str | None = None
     options: list[dict[str, str]] = field(default_factory=list)
     expires_at: float = 0.0
 
@@ -77,6 +78,7 @@ class ConversationStore:
         state.target_event_id = None
         state.event_snapshot = None
         state.pending_slots = None
+        state.original_message = None
         state.options = []
         state.expires_at = time.time() + self._ttl_seconds
 
@@ -90,6 +92,7 @@ class ConversationStore:
         target_event_id: str | None = None,
         event_snapshot: dict[str, Any] | None = None,
         pending_slots: dict[str, Any] | None = None,
+        original_message: str | None = None,
         options: list[dict[str, str]] | None = None,
     ) -> ConversationState:
         state = self.get_or_create(conversation_id)
@@ -99,6 +102,7 @@ class ConversationStore:
         state.target_event_id = target_event_id
         state.event_snapshot = event_snapshot
         state.pending_slots = pending_slots
+        state.original_message = original_message
         state.options = options or []
         state.expires_at = time.time() + self._ttl_seconds
         return state

@@ -669,7 +669,7 @@
     "message": "Get the meeting",
     "expected_command": "get_event",
     "seed": "two_dentists",
-    "expect_pending_type": "disambiguation"
+    "expect_pending_type": "slot_clarification"
   },
   {
     "id": "get_ambig_003",
@@ -685,7 +685,7 @@
     "message": "Show appointment",
     "expected_command": "get_event",
     "seed": "two_dentists",
-    "expect_pending_type": "disambiguation"
+    "expect_pending_type": "slot_clarification"
   },
   {
     "id": "get_ambig_005",
@@ -1111,5 +1111,54 @@
       "days_from_today": 1,
       "time": "09:00"
     }
+  },
+  {
+    "id": "update_rename_quoted_001",
+    "category": "update_exact",
+    "message": "Change the title of the board meeting to “Quarterly review”",
+    "expected_command": "update_event",
+    "seed": "standard",
+    "expected_title_contains": "Quarterly review"
+  },
+  {
+    "id": "update_rename_quoted_002",
+    "category": "update_exact",
+    "message": "Rename the standup to \"Daily sync\"",
+    "expected_command": "update_event",
+    "seed": "standard",
+    "expected_title_contains": "Daily sync"
+  },
+  {
+    "id": "update_no_target_001",
+    "category": "update_ambiguous",
+    "message": "Rename it to “Daily sync”",
+    "expected_command": "update_event",
+    "seed": "standard",
+    "expect_pending_type": "slot_clarification"
+  },
+  {
+    "id": "delete_quoted_001",
+    "category": "delete_exact",
+    "message": "Delete the “Lunch with Sam” event",
+    "expected_command": "delete_event",
+    "seed": "standard",
+    "expect_pending_type": "confirmation",
+    "expected_title_contains": "lunch"
+  },
+  {
+    "id": "delete_no_target_001",
+    "category": "delete_ambiguous",
+    "message": "Delete it",
+    "expected_command": "delete_event",
+    "seed": "standard",
+    "expect_pending_type": "slot_clarification"
+  },
+  {
+    "id": "create_quoted_title_001",
+    "category": "create_absolute",
+    "message": "Add “Abu Dhabi Gran Prix” on July 14 2026 at 8am",
+    "expected_command": "create_event",
+    "expected_title_contains": "Abu Dhabi Gran Prix",
+    "expect_action": true
   }
 ]

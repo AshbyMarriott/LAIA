@@ -100,6 +100,7 @@ class OllamaClient:
             if thinking:
                 detail += " (thinking was non-empty; try think=false or raise num_predict)"
             raise OllamaError(detail)
+        logger.debug("structured schema=%s content=%s", schema.__name__, content)
         try:
             return schema.model_validate_json(content)
         except ValidationError as exc:

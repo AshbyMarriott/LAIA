@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 import uuid
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -14,6 +15,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from laia.config import Settings, get_settings
 from laia.models.event import Event
 from laia.orchestrator import prompts
+from laia.orchestrator.message_text import (
+    is_reference_only,
+    parse_rename,
+    quoted_phrases,
+    recover_title,
+)
 from laia.schemas.assistant import (
     ActionResult,
     ChatResponse,
@@ -247,6 +254,64 @@ def _effective_search_query(query: str | None) -> str | None:
     return " ".join(tokens)
 
 
+# Words the search filter drops, but which still pick out real events when they're all the
+# user gave us: "Get the meeting" should find meetings.
+_EVENT_TYPE_WORDS = frozenset(
+    {"appointment", "appointments", "meeting", "meetings", "session", "sessions"}
+)
+
+
+def _locate_query(query: str | None) -> str | None:
+    """Reduce a query to words that can identify an event, or None if there are none."""
+    if query is None or is_reference_only(query):
+        return None
+    effective = _effective_search_query(query)
+    tokens = effective.split() if effective else []
+    tokens = [token for token in tokens if not is_reference_only(token)]
+    if tokens:
+        return " ".join(tokens)
+    raw_tokens = re.findall(r"[a-z0-9'-]+", query.lower())
+    generic = [token for token in raw_tokens if token in _EVENT_TYPE_WORDS]
+    return " ".join(generic) or None
+
+
+def _same_text(left: str | None, right: str | None) -> bool:
+    return (left or "").strip().casefold() == (right or "").strip().casefold()
+
+
+def _update_target_query(query: str | None, message: str) -> str | None:
+    """Pick the update's lookup query, repairing a rename's target if the model missed it."""
+    rename = parse_rename(message)
+    if rename is None:
+        return query
+    if _locate_query(query) and not _same_text(query, rename.new_title):
+        return query
+    return rename.target
+
+
+def _lookup_query(query: str | None, message: str) -> str | None:
+    """Pick a get/delete lookup query, falling back to quoted text in the message."""
+    if _locate_query(query):
+        return query
+    phrases = quoted_phrases(message)
+    return phrases[0] if phrases else None
+
+
+def _drop_unchanged(patch: dict[str, Any], event: Event) -> dict[str, Any]:
+    """Keep only the fields that would actually change the event."""
+    return {key: value for key, value in patch.items() if getattr(event, key) != value}
+
+
+@dataclass(frozen=True)
+class _Candidates:
+    items: list[Event]
+    total: int
+    targeted: bool  # False when nothing in the request identifies an event
+
+
+_CANDIDATE_LIMIT = 10
+
+
 _CANCEL_REPLIES = frozenset(
     {
         "cancel",
@@ -294,6 +359,33 @@ _TITLE_QUESTION_HINTS = (
     "event title",
     "title for",
 )
+
+def _fill_missing_title(slots: CreateEventSlots, message: str) -> CreateEventSlots:
+    """Recover a null title from the message and drop any question asking for it."""
+    if slots.title:
+        return slots
+    title = recover_title(
+        message,
+        [
+            expression
+            for expression in (
+                slots.date_expression,
+                slots.time_expression,
+                slots.end_date_expression,
+                slots.end_time_expression,
+            )
+            if expression
+        ],
+    )
+    if title is None:
+        return slots
+    update: dict[str, Any] = {"title": title}
+    question = (slots.clarification_question or "").lower()
+    if any(hint in question for hint in _TITLE_QUESTION_HINTS):
+        update |= {"needs_clarification": False, "clarification_question": None}
+    logger.info("recovered missing title from message")
+    return slots.model_copy(update=update)
+
 
 _TIME_QUESTION_HINTS = (
     "time",
@@ -381,6 +473,7 @@ class Orchestrator:
             return self._response(state, f"The local model is unavailable right now: {exc}")
         except Exception:
             logger.exception("orchestrator failure")
+            self.store.clear_pending(state.conversation_id)
             return self._response(state, "Something went wrong while handling that request.")
 
     async def _dispatch(
@@ -546,6 +639,7 @@ class Orchestrator:
             user=prompts.slots_user_prompt(message),
             schema=CreateEventSlots,
         )
+        slots = _fill_missing_title(slots, message)
         if slots.needs_clarification:
             question = slots.clarification_question or "What time should I schedule that for?"
             return self._ask_create_clarification(state, slots, question)
@@ -605,7 +699,9 @@ class Orchestrator:
         query: str | None,
         date_expression: str | None,
         timezone: str | None,
-    ) -> list[Event]:
+    ) -> _Candidates:
+        """Find events a request refers to. Never widens to "every event" when it's unclear."""
+        search_query = _locate_query(query)
         start = end = None
         if date_expression:
             try:
@@ -616,30 +712,52 @@ class Orchestrator:
                 )
             except DateResolutionError:
                 start = end = None
-        items, _ = await self.calendar.search_events(
-            query=_effective_search_query(query),
+        if search_query is None and start is None and end is None:
+            return _Candidates(items=[], total=0, targeted=False)
+        items, total = await self.calendar.search_events(
+            query=search_query,
             start=start,
             end=end,
-            limit=10,
+            limit=_CANDIDATE_LIMIT,
+            upcoming_first_at=datetime.now(tz=ZoneInfo("UTC")),
         )
-        return items
+        only_event_type = search_query is not None and all(
+            token in _EVENT_TYPE_WORDS for token in search_query.split()
+        )
+        targeted = bool(items) or start is not None or not only_event_type
+        return _Candidates(items=items, total=total, targeted=targeted)
 
-    async def _get_event(self, state: ConversationState, message: str) -> ChatResponse:
-        slots = await self.ollama.structured(
-            system=prompts.GET_SLOTS_SYSTEM,
-            user=prompts.slots_user_prompt(message),
-            schema=GetEventSlots,
+    def _ask_which_event(
+        self,
+        state: ConversationState,
+        command: str,
+        message: str,
+        pending_slots: dict[str, Any] | None = None,
+    ) -> ChatResponse:
+        verb = {
+            CommandName.UPDATE_EVENT.value: "change",
+            CommandName.DELETE_EVENT.value: "delete",
+        }.get(command, "look up")
+        question = f"Which event should I {verb}? Tell me its name or date."
+        self.store.set_pending(
+            state.conversation_id,
+            pending_type="slot_clarification",
+            command=command,
+            pending_slots=pending_slots,
+            original_message=message,
         )
-        candidates = await self._resolve_candidates(
-            query=slots.query,
-            date_expression=slots.date_expression,
-            timezone=slots.timezone,
+        return self._response(
+            state,
+            question,
+            pending=PendingState(
+                type="slot_clarification",
+                command=command,
+                clarification_question=question,
+            ),
         )
-        if not candidates:
-            return self._response(state, "I couldn't find an event matching that.")
-        if len(candidates) > 1:
-            return self._ask_disambiguation(state, CommandName.GET_EVENT.value, candidates)
-        event = candidates[0]
+
+    def _event_details(self, state: ConversationState, event: Event) -> ChatResponse:
+        self.store.clear_pending(state.conversation_id)
         details = (
             f"{_format_event_label(event)}\n"
             f"Location: {event.location or '—'}\n"
@@ -651,29 +769,121 @@ class Orchestrator:
             action=ActionResult(command="get_event", result={"id": str(event.id)}),
         )
 
+    def _ask_delete_confirmation(self, state: ConversationState, event: Event) -> ChatResponse:
+        self.store.set_pending(
+            state.conversation_id,
+            pending_type="confirmation",
+            command=CommandName.DELETE_EVENT.value,
+            target_event_id=str(event.id),
+            event_snapshot=_event_to_snapshot(event),
+        )
+        return self._response(
+            state,
+            f"Delete '{_format_event_label(event)}'? Reply yes or no.",
+            pending=PendingState(
+                type="confirmation",
+                command="delete_event",
+                target_event_id=str(event.id),
+            ),
+        )
+
+    async def _act_on_event(
+        self,
+        state: ConversationState,
+        command: str | None,
+        event: Event,
+        message: str,
+        pending_slots: dict[str, Any] | None,
+    ) -> ChatResponse:
+        """Continue a get/update/delete now that its target event is known."""
+        if command == CommandName.GET_EVENT.value:
+            return self._event_details(state, event)
+        if command == CommandName.DELETE_EVENT.value:
+            return self._ask_delete_confirmation(state, event)
+        if command == CommandName.UPDATE_EVENT.value:
+            prior = UpdateEventSlots.model_validate(pending_slots or {})
+            return await self._apply_update(state, event, message, prior)
+        self.store.clear_pending(state.conversation_id)
+        return self._response(state, "Okay.")
+
+    async def _get_event(self, state: ConversationState, message: str) -> ChatResponse:
+        slots = await self.ollama.structured(
+            system=prompts.GET_SLOTS_SYSTEM,
+            user=prompts.slots_user_prompt(message),
+            schema=GetEventSlots,
+        )
+        found = await self._resolve_candidates(
+            query=_lookup_query(slots.query, message),
+            date_expression=slots.date_expression,
+            timezone=slots.timezone,
+        )
+        command = CommandName.GET_EVENT.value
+        if not found.targeted:
+            return self._ask_which_event(state, command, message)
+        if not found.items:
+            return self._response(state, "I couldn't find an event matching that.")
+        if len(found.items) > 1:
+            return self._ask_disambiguation(state, command, found)
+        return self._event_details(state, found.items[0])
+
     async def _update_event(self, state: ConversationState, message: str) -> ChatResponse:
-        # Stage 1: locate target unless already resolved in pending snapshot flow.
+        # Stage 1: locate the target. Stage 2 (_apply_update) extracts the patch with it in context.
         locate = await self.ollama.structured(
             system=prompts.UPDATE_SLOTS_SYSTEM,
             user=prompts.slots_user_prompt(message),
             schema=UpdateEventSlots,
         )
-        candidates = await self._resolve_candidates(
-            query=locate.query,
+        found = await self._resolve_candidates(
+            query=_update_target_query(locate.query, message),
             date_expression=locate.date_expression,
             timezone=locate.timezone,
         )
-        if not candidates:
+        command = CommandName.UPDATE_EVENT.value
+        if not found.targeted:
+            return self._ask_which_event(state, command, message, locate.model_dump())
+        if not found.items:
             return self._response(state, "I couldn't find an event to update.")
-        if len(candidates) > 1:
+        if len(found.items) > 1:
             return self._ask_disambiguation(
                 state,
-                CommandName.UPDATE_EVENT.value,
-                candidates,
+                command,
+                found,
                 pending_slots=locate.model_dump(),
+                original_message=message,
             )
 
-        return await self._apply_update(state, candidates[0], message, locate)
+        return await self._apply_update(state, found.items[0], message, locate)
+
+    def _ask_update_details(
+        self, state: ConversationState, event: Event, question: str
+    ) -> ChatResponse:
+        """Ask what to change on a known event, giving up if we already asked once."""
+        already_asked = (
+            state.pending_type == "slot_clarification" and state.target_event_id == str(event.id)
+        )
+        if already_asked:
+            self.store.clear_pending(state.conversation_id)
+            return self._response(
+                state,
+                f"I still couldn't tell what to change, so I left "
+                f"'{_format_event_label(event)}' as it is.",
+            )
+        self.store.set_pending(
+            state.conversation_id,
+            pending_type="slot_clarification",
+            command=CommandName.UPDATE_EVENT.value,
+            target_event_id=str(event.id),
+        )
+        return self._response(
+            state,
+            question,
+            pending=PendingState(
+                type="slot_clarification",
+                command=CommandName.UPDATE_EVENT.value,
+                target_event_id=str(event.id),
+                clarification_question=question,
+            ),
+        )
 
     async def _apply_update(
         self,
@@ -692,9 +902,26 @@ class Orchestrator:
         if prior_slots is not None:
             merged = prior_slots.model_dump()
             for key, value in slots.model_dump(exclude_unset=True).items():
+                # With the event in context, models often echo its current title back.
+                if key == "title" and _same_text(value, event.title):
+                    continue
                 if value is not None and value != [] and value is not False:
                     merged[key] = value
             slots = UpdateEventSlots.model_validate(merged)
+
+        rename = parse_rename(message)
+        if rename and (
+            rename.quoted or not slots.title or _same_text(slots.title, event.title)
+        ):
+            slots = slots.model_copy(update={"title": rename.new_title})
+
+        # An all-day event can't become timed without a time, so a bare false is a stray default.
+        if (
+            slots.all_day is False
+            and event.all_day
+            and not (slots.new_time_expression or slots.new_end_time_expression)
+        ):
+            slots = slots.model_copy(update={"all_day": None})
 
         patch: dict[str, Any] = {}
         if slots.title:
@@ -733,7 +960,7 @@ class Orchestrator:
                     default_duration_minutes=self.settings.default_event_duration_minutes,
                 )
             except DateResolutionError as exc:
-                return self._response(state, str(exc))
+                return self._ask_update_details(state, event, str(exc))
             patch["start_at"] = bounds.start_at
             patch["end_at"] = bounds.end_at
             patch["all_day"] = bounds.all_day
@@ -745,8 +972,14 @@ class Orchestrator:
             patch["start_at"] = event.start_at
             patch["end_at"] = event.start_at + timedelta(minutes=slots.duration_minutes)
 
+        patch = _drop_unchanged(patch, event)
         if not patch:
-            return self._response(state, "I couldn't tell what to change. What should I update?")
+            return self._ask_update_details(
+                state,
+                event,
+                f"I couldn't tell what to change on '{_format_event_label(event)}'. "
+                "What should I update?",
+            )
 
         updated = await self.calendar.update_event(event.id, EventUpdate.model_validate(patch))
         self.store.clear_pending(state.conversation_id)
@@ -762,42 +995,29 @@ class Orchestrator:
             user=prompts.slots_user_prompt(message),
             schema=DeleteEventSlots,
         )
-        candidates = await self._resolve_candidates(
-            query=slots.query,
+        found = await self._resolve_candidates(
+            query=_lookup_query(slots.query, message),
             date_expression=slots.date_expression,
             timezone=slots.timezone,
         )
-        if not candidates:
+        command = CommandName.DELETE_EVENT.value
+        if not found.targeted:
+            return self._ask_which_event(state, command, message)
+        if not found.items:
             return self._response(state, "I couldn't find an event to delete.")
-        if len(candidates) > 1:
-            return self._ask_disambiguation(state, CommandName.DELETE_EVENT.value, candidates)
-
-        event = candidates[0]
-        self.store.set_pending(
-            state.conversation_id,
-            pending_type="confirmation",
-            command=CommandName.DELETE_EVENT.value,
-            target_event_id=str(event.id),
-            event_snapshot=_event_to_snapshot(event),
-        )
-        label = _format_event_label(event)
-        return self._response(
-            state,
-            f"Delete '{label}'? Reply yes or no.",
-            pending=PendingState(
-                type="confirmation",
-                command="delete_event",
-                target_event_id=str(event.id),
-            ),
-        )
+        if len(found.items) > 1:
+            return self._ask_disambiguation(state, command, found)
+        return self._ask_delete_confirmation(state, found.items[0])
 
     def _ask_disambiguation(
         self,
         state: ConversationState,
         command: str,
-        candidates: list[Event],
+        found: _Candidates,
         pending_slots: dict[str, Any] | None = None,
+        original_message: str | None = None,
     ) -> ChatResponse:
+        candidates = found.items
         options = [
             PendingDisambiguationOption(id=str(event.id), label=_format_event_label(event))
             for event in candidates
@@ -808,9 +1028,17 @@ class Orchestrator:
             command=command,
             candidate_event_ids=[str(e.id) for e in candidates],
             pending_slots=pending_slots,
+            original_message=original_message,
             options=[opt.model_dump() for opt in options],
         )
-        lines = ["I found multiple matching events. Which one did you mean?"]
+        if found.total > len(candidates):
+            lines = [
+                f"I found {found.total} matching events, so here are the first "
+                f"{len(candidates)}. Which one did you mean? If it isn't listed, say cancel "
+                "and ask again with more detail."
+            ]
+        else:
+            lines = ["I found multiple matching events. Which one did you mean?"]
         for idx, opt in enumerate(options, start=1):
             lines.append(f"{idx}. {opt.label}")
         return self._response(
@@ -868,34 +1096,52 @@ class Orchestrator:
         self.store.clear_pending(state.conversation_id)
         return self._response(state, "Okay.")
 
+    def _option_id_from_number(self, state: ConversationState, text: str) -> str | None:
+        if text.isdigit():
+            index = int(text) - 1
+            if 0 <= index < len(state.candidate_event_ids):
+                return state.candidate_event_ids[index]
+        return None
+
+    def _option_id_from_text(self, state: ConversationState, text: str) -> str | None:
+        """Match a reply against the options, only if it identifies exactly one."""
+        lowered = text.lower()
+        if len(lowered) < 3:
+            return None
+        matches = [
+            opt["id"]
+            for opt in state.options
+            if lowered == opt.get("id", "").lower() or lowered in opt.get("label", "").lower()
+        ]
+        return matches[0] if len(matches) == 1 else None
+
     async def _handle_disambiguation(self, state: ConversationState, message: str) -> ChatResponse:
-        reply = await self.ollama.structured(
-            system=prompts.CONFIRMATION_SYSTEM,
-            user=prompts.slots_user_prompt(
-                message,
-                context={"pending": "disambiguation", "options": state.options},
-            ),
-            schema=ConfirmationReply,
-        )
-        selected_id = reply.selected_option_id
-        if not selected_id:
-            # Allow "1" / "2" style answers.
-            stripped = message.strip()
-            if stripped.isdigit():
-                idx = int(stripped) - 1
-                if 0 <= idx < len(state.candidate_event_ids):
-                    selected_id = state.candidate_event_ids[idx]
-            else:
-                lowered = stripped.lower()
-                for opt in state.options:
-                    if lowered in opt.get("label", "").lower() or lowered == opt.get("id", "").lower():
-                        selected_id = opt["id"]
-                        break
+        text = message.strip()
+        if _is_cancel_reply(text) or text.lower() in {"no", "none", "neither"}:
+            self.store.clear_pending(state.conversation_id)
+            return self._response(state, "Okay, I cancelled that.")
+
+        # Resolve what we can in code: a number is never a judgment call for the model.
+        if text.isdigit():
+            selected_id = self._option_id_from_number(state, text)
+        else:
+            selected_id = self._option_id_from_text(state, text)
+            if not selected_id:
+                reply = await self.ollama.structured(
+                    system=prompts.CONFIRMATION_SYSTEM,
+                    user=prompts.slots_user_prompt(
+                        message,
+                        context={"pending": "disambiguation", "options": state.options},
+                    ),
+                    schema=ConfirmationReply,
+                )
+                choice = (reply.selected_option_id or "").strip()
+                selected_id = self._option_id_from_number(state, choice) or choice
 
         if not selected_id or selected_id not in state.candidate_event_ids:
             return self._response(
                 state,
-                "Please choose one of the listed options by number or name.",
+                "Please choose one of the listed options by number or name, or say cancel.",
                 pending=PendingState(
                     type="disambiguation",
                     command=state.command,
@@ -903,55 +1149,77 @@ class Orchestrator:
                 ),
             )
 
-        command = state.command
-        pending_slots = state.pending_slots
         try:
             event = await self.calendar.get_event(uuid.UUID(selected_id))
         except EventNotFoundError:
             self.store.clear_pending(state.conversation_id)
             return self._response(state, "That event no longer exists.")
 
-        if command == CommandName.GET_EVENT.value:
+        # Patch extraction needs the user's request, not their "1".
+        return await self._act_on_event(
+            state,
+            state.command,
+            event,
+            state.original_message or message,
+            state.pending_slots,
+        )
+
+    async def _handle_lookup_follow_up(self, state: ConversationState, message: str) -> ChatResponse:
+        """Handle a reply to "which event?" or "what should I update?"."""
+        text = message.strip()
+        if _is_cancel_reply(text):
             self.store.clear_pending(state.conversation_id)
-            details = (
-                f"{_format_event_label(event)}\n"
-                f"Location: {event.location or '—'}\n"
-                f"Description: {event.description or '—'}"
+            return self._response(state, "Okay, I cancelled that.")
+
+        if state.target_event_id:
+            try:
+                event = await self.calendar.get_event(uuid.UUID(state.target_event_id))
+            except EventNotFoundError:
+                self.store.clear_pending(state.conversation_id)
+                return self._response(state, "That event no longer exists.")
+            return await self._apply_update(state, event, text)
+
+        command = state.command or ""
+        original_message = state.original_message or text
+        pending_slots = state.pending_slots
+        phrases = quoted_phrases(text)
+        found = await self._resolve_candidates(
+            query=phrases[0] if phrases else text,
+            date_expression=None,
+            timezone=None,
+        )
+        if not found.items:
+            # We asked for a name or a date, so try the reply as a date too.
+            found = await self._resolve_candidates(
+                query=None,
+                date_expression=text,
+                timezone=None,
             )
-            return self._response(
+        if not found.items:
+            # Not an answer we can use, so it's probably a new request.
+            self.store.clear_pending(state.conversation_id)
+            return await self.handle(message=message, conversation_id=state.conversation_id)
+        if len(found.items) > 1:
+            return self._ask_disambiguation(
                 state,
-                details,
-                action=ActionResult(command="get_event", result={"id": str(event.id)}),
+                command,
+                found,
+                pending_slots=pending_slots,
+                original_message=original_message,
             )
-
-        if command == CommandName.DELETE_EVENT.value:
-            self.store.set_pending(
-                state.conversation_id,
-                pending_type="confirmation",
-                command=CommandName.DELETE_EVENT.value,
-                target_event_id=str(event.id),
-                event_snapshot=_event_to_snapshot(event),
-            )
-            return self._response(
-                state,
-                f"Delete '{_format_event_label(event)}'? Reply yes or no.",
-                pending=PendingState(
-                    type="confirmation",
-                    command="delete_event",
-                    target_event_id=str(event.id),
-                ),
-            )
-
-        if command == CommandName.UPDATE_EVENT.value:
-            prior = UpdateEventSlots.model_validate(pending_slots or {})
-            # Re-run patch extraction with selected event context using original pending slots message context.
-            return await self._apply_update(state, event, message, prior)
-
-        self.store.clear_pending(state.conversation_id)
-        return self._response(state, "Okay.")
+        return await self._act_on_event(
+            state, command, found.items[0], original_message, pending_slots
+        )
 
     async def _handle_slot_clarification(self, state: ConversationState, message: str) -> ChatResponse:
-        # Treat the follow-up as completing the original create (MVP: create only).
+        if state.command in {
+            CommandName.GET_EVENT.value,
+            CommandName.UPDATE_EVENT.value,
+            CommandName.DELETE_EVENT.value,
+        }:
+            return await self._handle_lookup_follow_up(state, message)
+
+        # Treat the follow-up as completing the original create.
         if state.command == CommandName.CREATE_EVENT.value:
             prior = CreateEventSlots.model_validate(state.pending_slots or {})
             text = message.strip().strip('"').strip("'")

@@ -1,0 +1,196 @@
+"""Deterministic parsing of user messages, used when model output comes back incomplete.
+
+These helpers only fill gaps: a small model can return null slots for a message that
+plainly names an event or a new title. Everything they return is treated as data.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+_QUOTED = re.compile(
+    r"""["“”]([^"“”]+)["“”]"""  # straight or curly double quotes
+    r"""|‘([^‘’]+)’"""  # curly single quotes
+    r"""|(?<!\w)'([^']+)'(?!\w)"""  # straight single quotes, but not apostrophes
+)
+
+
+def quoted_phrases(message: str) -> list[str]:
+    """Return quoted phrases in order, accepting the curly quotes iOS types by default."""
+    phrases = []
+    for match in _QUOTED.finditer(message):
+        phrase = next(group for group in match.groups() if group).strip()
+        if phrase:
+            phrases.append(phrase)
+    return phrases
+
+
+@dataclass(frozen=True)
+class RenameRequest:
+    target: str | None  # None when the message says "it" or names no event
+    new_title: str
+    quoted: bool  # the new title was explicitly quoted, so it is verbatim
+
+
+# Placeholders stand in for quoted text so " to " inside a title can't split the match.
+_PLACEHOLDER = "\x00{}\x00"
+_PLACEHOLDER_RE = re.compile("\x00(\\d+)\x00")
+
+_RENAME_PATTERNS = tuple(
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        r"\b(?:rename|retitle)\s+(?:to|as)\s+(?P<new>.+)$",
+        r"\b(?:rename|retitle)\s+(?P<target>.+?)\s+(?:to|as)\s+(?P<new>.+)$",
+        r"\b(?:change|update|set|edit)\s+(?:the\s+)?(?:title|name)\s+of\s+"
+        r"(?P<target>.+?)\s+to\s+(?P<new>.+)$",
+        r"\b(?:change|update|set|edit)\s+(?:(?P<target>.+?)(?:['’]s)?\s+)?"
+        r"(?:title|name)\s+to\s+(?P<new>.+)$",
+    )
+)
+
+_REFERENCE_WORDS = frozenset(
+    {"a", "an", "the", "my", "it", "its", "this", "that", "one", "event", "entry"}
+)
+
+
+def is_reference_only(text: str) -> bool:
+    """True for text like "it" or "that event", which names no particular event."""
+    words = re.findall(r"[a-z0-9'’-]+", text.lower())
+    return all(word in _REFERENCE_WORDS for word in words)
+
+
+def parse_rename(message: str) -> RenameRequest | None:
+    """Parse an explicit rename such as: Change the title of X to "Y"."""
+    phrases = quoted_phrases(message)
+    index = iter(range(len(phrases)))
+    masked = _QUOTED.sub(lambda _: _PLACEHOLDER.format(next(index)), message.strip())
+
+    def restore(text: str) -> str:
+        return _PLACEHOLDER_RE.sub(lambda m: phrases[int(m.group(1))], text).strip()
+
+    for pattern in _RENAME_PATTERNS:
+        match = pattern.search(masked)
+        if match is None:
+            continue
+        new_masked = match.group("new")
+        placeholder = _PLACEHOLDER_RE.search(new_masked)
+        if placeholder:
+            new_title = phrases[int(placeholder.group(1))]
+        else:
+            new_title = new_masked.strip().rstrip(".!?,;:").strip()
+        if not new_title:
+            return None
+        groups = match.groupdict()
+        target = restore(groups["target"]) if groups.get("target") else None
+        if target is not None and is_reference_only(target):
+            target = None
+        return RenameRequest(target=target, new_title=new_title, quoted=placeholder is not None)
+    return None
+
+
+_MONTHS = (
+    "january|february|march|april|may|june|july|august|september|october|november|december"
+    "|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec"
+)
+_WEEKDAYS = "monday|tuesday|wednesday|thursday|friday|saturday|sunday"
+_NUMBER_WORDS = "one|two|three|four|five|six|seven|eight|nine|ten|\\d+"
+
+_WHEN_PATTERNS = tuple(
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        r"\b\d{1,2}(?::\d{2})?\s*(?:a\.?m\b\.?|p\.?m\b\.?)",
+        r"\bat\s+\d{1,2}(?::\d{2})?\b",
+        r"\b(?:noon|midnight|tonight)\b",
+        r"\ball[- ]day\b",
+        r"\b(?:the\s+)?day after tomorrow\b",
+        r"\b(?:later\s+)?(?:today|tomorrow)(?:\s+(?:morning|afternoon|evening|night))?\b",
+        rf"\b(?:this|next)\s+(?:{_WEEKDAYS}|week|weekend|month)\b",
+        rf"\b(?:{_WEEKDAYS})\b",
+        rf"\bin\s+(?:{_NUMBER_WORDS})\s+(?:minutes?|hours?|days?|weeks?|months?)\b",
+        r"\b(?:at\s+)?(?:the\s+)?end of (?:the\s+)?month\b",
+        rf"\b(?:{_MONTHS})\.?\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+\d{{4}})?\b",
+        r"\b\d{4}-\d{2}-\d{2}\b",
+        r"\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b",
+    )
+)
+
+_CALENDAR_PHRASE = re.compile(r"\b(?:on|to|in|onto)\s+(?:my|the)\s+calendar\b", re.IGNORECASE)
+_NAMED = re.compile(r"\b(?:called|titled|named)\s+(.+)$", re.IGNORECASE)
+_LEADING_POLITE = re.compile(r"^(?:please|can you|could you|would you|hey|hi|ok|okay)\b\s*", re.I)
+_LEADING_VERB = re.compile(
+    r"^(?:remind me (?:to|about)|set up|add|create|schedule|book|put|make|plan|new)\b\s*",
+    re.IGNORECASE,
+)
+_LEADING_WORD = re.compile(r"^(?:a|an|the|my|for|on|at)\s+", re.IGNORECASE)
+_TRAILING_WORD = re.compile(
+    r"\s+(?:at|on|for|from|by|in|to|through|until|till|during|starting|and)$", re.IGNORECASE
+)
+_LONE_CONNECTOR = re.compile(
+    r"^(?:at|on|for|from|by|in|to|through|until|till|during|starting|and)$", re.IGNORECASE
+)
+
+# Words that describe an event's type without naming it.
+_GENERIC_NAMES = frozenset(
+    {
+        "appointment",
+        "calendar",
+        "entry",
+        "event",
+        "events",
+        "item",
+        "it",
+        "meeting",
+        "one",
+        "reminder",
+        "something",
+        "that",
+        "thing",
+        "this",
+    }
+)
+_MAX_TITLE_WORDS = 12
+
+
+def recover_title(message: str, expressions: list[str]) -> str | None:
+    """Recover an event title from a create request, or None if nothing names the event.
+
+    Quoted text wins verbatim. Otherwise strip the request verb and the date and time
+    phrases, including any expressions the model already extracted, and keep what's left.
+    """
+    phrases = quoted_phrases(message)
+    if phrases:
+        return phrases[0]
+
+    text = message.strip()
+    for expression in expressions:
+        tokens = expression.split()
+        if tokens:
+            flexible = r"\s+".join(re.escape(token) for token in tokens)
+            text = re.sub(rf"(?<!\w){flexible}(?!\w)", " ", text, flags=re.IGNORECASE)
+    for pattern in _WHEN_PATTERNS:
+        text = pattern.sub(" ", text)
+    text = _CALENDAR_PHRASE.sub(" ", text)
+    text = " ".join(text.split()).strip(" \t.,;:!?-–—")
+
+    named = _NAMED.search(text)
+    if named:
+        text = named.group(1).strip()
+
+    while (stripped := _LEADING_POLITE.sub("", text)) != text:
+        text = stripped
+    text = _LEADING_VERB.sub("", text)
+    while (stripped := _LEADING_WORD.sub("", text)) != text:
+        text = stripped
+    while (stripped := _TRAILING_WORD.sub("", text)) != text:
+        text = stripped
+    text = text.strip(" \t.,;:!?-–—")
+
+    if not text or _LONE_CONNECTOR.match(text):
+        return None
+    words = text.split()
+    if len(words) > _MAX_TITLE_WORDS:
+        return None
+    if all(word.lower() in _GENERIC_NAMES for word in words):
+        return None
+    return text
