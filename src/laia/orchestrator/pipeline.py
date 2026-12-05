@@ -7,17 +7,21 @@ import re
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
-from typing import Any
+from typing import Any, TypeVar
 from zoneinfo import ZoneInfo
 
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from laia.config import Settings, get_settings
 from laia.models.event import Event
 from laia.orchestrator import prompts
 from laia.orchestrator.message_text import (
+    clean_title,
     is_reference_only,
+    ordinal_reference,
     parse_rename,
+    points_at_something,
     quoted_phrases,
     recover_title,
 )
@@ -38,7 +42,12 @@ from laia.schemas.assistant import (
 from laia.schemas.events import EventCreate, EventRead, EventUpdate
 from laia.schemas.single_call import SingleCallResult
 from laia.services.calendar import CalendarService, EventNotFoundError
-from laia.services.conversation import ConversationState, ConversationStore, get_conversation_store
+from laia.services.conversation import (
+    ConversationState,
+    ConversationStore,
+    RecentEvent,
+    get_conversation_store,
+)
 from laia.services.dates import (
     DateResolutionError,
     ResolvedInterval,
@@ -50,6 +59,8 @@ from laia.services.dates import (
 from laia.services.ollama import OllamaClient, OllamaError, get_ollama_client
 
 logger = logging.getLogger(__name__)
+
+_Slots = TypeVar("_Slots", bound=BaseModel)
 
 
 def _format_day(day: date) -> str:
@@ -311,6 +322,8 @@ class _Candidates:
 
 _CANDIDATE_LIMIT = 10
 
+_EVENT_ID_SUFFIX = re.compile(r"\s*\[[0-9a-fA-F-]{36}\]")
+
 
 _CANCEL_REPLIES = frozenset(
     {
@@ -417,6 +430,10 @@ def _is_title_clarification(slots: CreateEventSlots) -> bool:
     return False
 
 
+def _recent_event(event: Event) -> RecentEvent:
+    return RecentEvent(id=str(event.id), label=_format_event_label(event))
+
+
 def _event_to_snapshot(event: Event) -> dict[str, Any]:
     return EventRead.model_validate(event).model_dump(mode="json")
 
@@ -450,24 +467,7 @@ class Orchestrator:
         text = message.strip()
 
         try:
-            if state.pending_type == "confirmation":
-                return await self._handle_confirmation(state, text)
-            if state.pending_type == "disambiguation":
-                return await self._handle_disambiguation(state, text)
-            if state.pending_type == "slot_clarification":
-                return await self._handle_slot_clarification(state, text)
-
-            if self.pipeline == "single_call":
-                return await self._handle_single_call(state, text)
-
-            classification = await self.ollama.structured(
-                system=prompts.CLASSIFY_SYSTEM,
-                user=prompts.classify_user_prompt(text),
-                schema=ClassificationResult,
-            )
-            command = classification.command
-            logger.info("classified command=%s conversation_id=%s", command, state.conversation_id)
-            return await self._dispatch(state, text, command)
+            response = await self._route(state, text)
         except OllamaError as exc:
             logger.exception("ollama error")
             return self._response(state, f"The local model is unavailable right now: {exc}")
@@ -475,6 +475,45 @@ class Orchestrator:
             logger.exception("orchestrator failure")
             self.store.clear_pending(state.conversation_id)
             return self._response(state, "Something went wrong while handling that request.")
+
+        # Failed turns aren't recorded, so an outage doesn't become part of the conversation.
+        self.store.record_turn(state.conversation_id, "user", text)
+        self.store.record_turn(
+            state.conversation_id, "assistant", _EVENT_ID_SUFFIX.sub("", response.reply)
+        )
+        return response
+
+    async def _route(self, state: ConversationState, text: str) -> ChatResponse:
+        if state.pending_type == "confirmation":
+            return await self._handle_confirmation(state, text)
+        if state.pending_type == "disambiguation":
+            return await self._handle_disambiguation(state, text)
+        if state.pending_type == "slot_clarification":
+            return await self._handle_slot_clarification(state, text)
+
+        if self.pipeline == "single_call":
+            return await self._handle_single_call(state, text)
+
+        classification = await self._ask_model(
+            state, prompts.CLASSIFY_SYSTEM, text, ClassificationResult
+        )
+        command = classification.command
+        logger.info("classified command=%s conversation_id=%s", command, state.conversation_id)
+        return await self._dispatch(state, text, command)
+
+    async def _ask_model(
+        self, state: ConversationState, system: str, message: str, schema: type[_Slots]
+    ) -> _Slots:
+        """Make a structured call that can see the conversation so far."""
+        conversation = prompts.render_conversation(state.turns, state.recent_events)
+        return await self.ollama.structured(
+            system=system + prompts.CONVERSATION_RULES if conversation else system,
+            user=prompts.slots_user_prompt(message, conversation=conversation),
+            schema=schema,
+        )
+
+    def _remember(self, state: ConversationState, events: list[Event]) -> None:
+        self.store.remember_events(state.conversation_id, [_recent_event(e) for e in events])
 
     async def _dispatch(
         self, state: ConversationState, text: str, command: CommandName
@@ -508,11 +547,7 @@ class Orchestrator:
 
     async def _handle_single_call(self, state: ConversationState, text: str) -> ChatResponse:
         """Bakeoff path: one structured call with command + args."""
-        result = await self.ollama.structured(
-            system=prompts.SINGLE_CALL_SYSTEM,
-            user=prompts.slots_user_prompt(text),
-            schema=SingleCallResult,
-        )
+        result = await self._ask_model(state, prompts.SINGLE_CALL_SYSTEM, text, SingleCallResult)
         command = result.command
         logger.info("single_call command=%s conversation_id=%s", command, state.conversation_id)
 
@@ -600,6 +635,7 @@ class Orchestrator:
                 "What should I call this event?",
             )
 
+        title = clean_title(slots.title) or slots.title
         all_day = bool(slots.all_day)
         try:
             bounds = resolve_event_bounds(
@@ -617,7 +653,7 @@ class Orchestrator:
 
         event = await self.calendar.create_event(
             EventCreate(
-                title=slots.title,
+                title=title,
                 description=slots.description,
                 location=slots.location,
                 start_at=bounds.start_at,
@@ -627,6 +663,7 @@ class Orchestrator:
             )
         )
         self.store.clear_pending(state.conversation_id)
+        self._remember(state, [event])
         return self._response(
             state,
             _reply_created(event),
@@ -634,11 +671,7 @@ class Orchestrator:
         )
 
     async def _create_event(self, state: ConversationState, message: str) -> ChatResponse:
-        slots = await self.ollama.structured(
-            system=prompts.CREATE_SLOTS_SYSTEM,
-            user=prompts.slots_user_prompt(message),
-            schema=CreateEventSlots,
-        )
+        slots = await self._ask_model(state, prompts.CREATE_SLOTS_SYSTEM, message, CreateEventSlots)
         slots = _fill_missing_title(slots, message)
         if slots.needs_clarification:
             question = slots.clarification_question or "What time should I schedule that for?"
@@ -647,11 +680,7 @@ class Orchestrator:
         return await self._finalize_create_from_slots(state, slots)
 
     async def _search_events(self, state: ConversationState, message: str) -> ChatResponse:
-        slots = await self.ollama.structured(
-            system=prompts.SEARCH_SLOTS_SYSTEM,
-            user=prompts.slots_user_prompt(message),
-            schema=SearchEventsSlots,
-        )
+        slots = await self._ask_model(state, prompts.SEARCH_SLOTS_SYSTEM, message, SearchEventsSlots)
         if slots.needs_clarification:
             question = slots.clarification_question or "What should I search for?"
             return self._response(state, question)
@@ -678,6 +707,7 @@ class Orchestrator:
                 action=ActionResult(command="search_events", result={"total": 0, "items": []}),
             )
 
+        self._remember(state, items)
         lines = [f"Found {total} event(s):"]
         for event in items:
             lines.append(f"- {_format_event_label(event)} [{event.id}]")
@@ -727,6 +757,80 @@ class Orchestrator:
         targeted = bool(items) or start is not None or not only_event_type
         return _Candidates(items=items, total=total, targeted=targeted)
 
+    async def _referenced_event(
+        self,
+        state: ConversationState,
+        event_ref: str | None,
+        query: str | None,
+        date_expression: str | None,
+    ) -> Event | None:
+        """Resolve a model's event_ref, ignoring it if it conflicts with what the user named."""
+        recent = state.recent_event_for_ref(event_ref) if event_ref else None
+        if recent is None:
+            return None
+        try:
+            event = await self.calendar.get_event(uuid.UUID(recent.id))
+        except EventNotFoundError:
+            self.store.forget_event(state.conversation_id, recent.id)
+            return None
+        search_query = _locate_query(query)
+        if search_query is None:
+            return event
+        if date_expression:
+            return None
+        searchable = " ".join(
+            part.lower() for part in (event.title, event.description, event.location) if part
+        )
+        return event if all(token in searchable for token in search_query.split()) else None
+
+    async def _recent_candidates(
+        self, state: ConversationState, message: str
+    ) -> _Candidates | None:
+        """Find recent events the message points at with "it" or "the second one"."""
+        ordinal = ordinal_reference(message)
+        if ordinal is not None:
+            try:
+                recent = [state.recent_events[ordinal]]
+            except IndexError:
+                return None
+        elif points_at_something(message):
+            recent = list(state.recent_events)
+        else:
+            return None
+
+        items = []
+        for entry in recent:
+            try:
+                items.append(await self.calendar.get_event(uuid.UUID(entry.id)))
+            except EventNotFoundError:
+                self.store.forget_event(state.conversation_id, entry.id)
+        if not items:
+            return None
+        return _Candidates(items=items, total=len(items), targeted=True)
+
+    async def _find_target(
+        self,
+        state: ConversationState,
+        *,
+        message: str,
+        query: str | None,
+        event_ref: str | None,
+        date_expression: str | None,
+        timezone: str | None,
+    ) -> _Candidates:
+        """Locate the event a request means: named events win, then recent references."""
+        event = await self._referenced_event(state, event_ref, query, date_expression)
+        if event is not None:
+            return _Candidates(items=[event], total=1, targeted=True)
+        found = await self._resolve_candidates(
+            query=query,
+            date_expression=date_expression,
+            timezone=timezone,
+        )
+        if found.targeted:
+            return found
+        return await self._recent_candidates(state, message) or found
+
     def _ask_which_event(
         self,
         state: ConversationState,
@@ -758,6 +862,7 @@ class Orchestrator:
 
     def _event_details(self, state: ConversationState, event: Event) -> ChatResponse:
         self.store.clear_pending(state.conversation_id)
+        self._remember(state, [event])
         details = (
             f"{_format_event_label(event)}\n"
             f"Location: {event.location or '—'}\n"
@@ -770,6 +875,7 @@ class Orchestrator:
         )
 
     def _ask_delete_confirmation(self, state: ConversationState, event: Event) -> ChatResponse:
+        self._remember(state, [event])
         self.store.set_pending(
             state.conversation_id,
             pending_type="confirmation",
@@ -807,13 +913,12 @@ class Orchestrator:
         return self._response(state, "Okay.")
 
     async def _get_event(self, state: ConversationState, message: str) -> ChatResponse:
-        slots = await self.ollama.structured(
-            system=prompts.GET_SLOTS_SYSTEM,
-            user=prompts.slots_user_prompt(message),
-            schema=GetEventSlots,
-        )
-        found = await self._resolve_candidates(
+        slots = await self._ask_model(state, prompts.GET_SLOTS_SYSTEM, message, GetEventSlots)
+        found = await self._find_target(
+            state,
+            message=message,
             query=_lookup_query(slots.query, message),
+            event_ref=slots.event_ref,
             date_expression=slots.date_expression,
             timezone=slots.timezone,
         )
@@ -828,13 +933,12 @@ class Orchestrator:
 
     async def _update_event(self, state: ConversationState, message: str) -> ChatResponse:
         # Stage 1: locate the target. Stage 2 (_apply_update) extracts the patch with it in context.
-        locate = await self.ollama.structured(
-            system=prompts.UPDATE_SLOTS_SYSTEM,
-            user=prompts.slots_user_prompt(message),
-            schema=UpdateEventSlots,
-        )
-        found = await self._resolve_candidates(
+        locate = await self._ask_model(state, prompts.UPDATE_SLOTS_SYSTEM, message, UpdateEventSlots)
+        found = await self._find_target(
+            state,
+            message=message,
             query=_update_target_query(locate.query, message),
+            event_ref=locate.event_ref,
             date_expression=locate.date_expression,
             timezone=locate.timezone,
         )
@@ -909,6 +1013,9 @@ class Orchestrator:
                     merged[key] = value
             slots = UpdateEventSlots.model_validate(merged)
 
+        if slots.title:
+            slots = slots.model_copy(update={"title": clean_title(slots.title) or slots.title})
+
         rename = parse_rename(message)
         if rename and (
             rename.quoted or not slots.title or _same_text(slots.title, event.title)
@@ -973,6 +1080,12 @@ class Orchestrator:
             patch["end_at"] = event.start_at + timedelta(minutes=slots.duration_minutes)
 
         patch = _drop_unchanged(patch, event)
+        if not patch and _same_text(slots.title, event.title):
+            self.store.clear_pending(state.conversation_id)
+            self._remember(state, [event])
+            return self._response(
+                state, f"It's already called '{event.title}', so I didn't change anything."
+            )
         if not patch:
             return self._ask_update_details(
                 state,
@@ -983,6 +1096,7 @@ class Orchestrator:
 
         updated = await self.calendar.update_event(event.id, EventUpdate.model_validate(patch))
         self.store.clear_pending(state.conversation_id)
+        self._remember(state, [updated])
         return self._response(
             state,
             _reply_updated(updated),
@@ -990,13 +1104,12 @@ class Orchestrator:
         )
 
     async def _delete_event(self, state: ConversationState, message: str) -> ChatResponse:
-        slots = await self.ollama.structured(
-            system=prompts.DELETE_SLOTS_SYSTEM,
-            user=prompts.slots_user_prompt(message),
-            schema=DeleteEventSlots,
-        )
-        found = await self._resolve_candidates(
+        slots = await self._ask_model(state, prompts.DELETE_SLOTS_SYSTEM, message, DeleteEventSlots)
+        found = await self._find_target(
+            state,
+            message=message,
             query=_lookup_query(slots.query, message),
+            event_ref=slots.event_ref,
             date_expression=slots.date_expression,
             timezone=slots.timezone,
         )
@@ -1018,6 +1131,7 @@ class Orchestrator:
         original_message: str | None = None,
     ) -> ChatResponse:
         candidates = found.items
+        self._remember(state, candidates)
         options = [
             PendingDisambiguationOption(id=str(event.id), label=_format_event_label(event))
             for event in candidates
@@ -1087,6 +1201,7 @@ class Orchestrator:
                 return self._response(state, "That event no longer exists.")
             event_id = state.target_event_id
             self.store.clear_pending(state.conversation_id)
+            self.store.forget_event(state.conversation_id, event_id)
             return self._response(
                 state,
                 "Deleted the event.",
@@ -1196,9 +1311,11 @@ class Orchestrator:
                 timezone=None,
             )
         if not found.items:
+            found = await self._recent_candidates(state, text) or found
+        if not found.items:
             # Not an answer we can use, so it's probably a new request.
             self.store.clear_pending(state.conversation_id)
-            return await self.handle(message=message, conversation_id=state.conversation_id)
+            return await self._route(state, text)
         if len(found.items) > 1:
             return self._ask_disambiguation(
                 state,
@@ -1297,4 +1414,4 @@ class Orchestrator:
             )
         # Fallback: clear and reprocess as a fresh message.
         self.store.clear_pending(state.conversation_id)
-        return await self.handle(message=message, conversation_id=state.conversation_id)
+        return await self._route(state, message.strip())

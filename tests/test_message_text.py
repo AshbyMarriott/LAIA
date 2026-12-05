@@ -4,7 +4,14 @@ from __future__ import annotations
 
 import pytest
 
-from laia.orchestrator.message_text import parse_rename, quoted_phrases, recover_title
+from laia.orchestrator.message_text import (
+    clean_title,
+    ordinal_reference,
+    parse_rename,
+    points_at_something,
+    quoted_phrases,
+    recover_title,
+)
 
 
 @pytest.mark.parametrize(
@@ -96,6 +103,66 @@ def test_recover_title(message: str, expressions: list[str], expected: str) -> N
 )
 def test_recover_title_refuses_messages_without_a_name(message: str) -> None:
     assert recover_title(message, []) is None
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Rename it to Cleaning",
+        "Delete it",
+        "Set its location to Main St",
+        "Delete that",
+        "Delete that one",
+        "Move this to Friday",
+        "Cancel this event",
+        "Move that appointment to Friday",
+    ],
+)
+def test_points_at_something(message: str) -> None:
+    assert points_at_something(message) is True
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Move the thing that starts at 3",
+        "Show me this Friday",
+        "Delete that dentist",
+        "Delete my dentist appointment",
+        "Hit the gym",
+    ],
+)
+def test_points_at_something_ignores_other_uses(message: str) -> None:
+    assert points_at_something(message) is False
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("Delete the first one", 0),
+        ("the second event", 1),
+        ("Delete the last one", -1),
+        ("third", 2),
+        ("Show first aid class", None),
+        ("Delete the last week of camp", None),
+        ("Delete it", None),
+    ],
+)
+def test_ordinal_reference(message: str, expected: int | None) -> None:
+    assert ordinal_reference(message) == expected
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ('"Abu Dhabi"', "Abu Dhabi"),
+        ("“Abu Dhabi”", "Abu Dhabi"),
+        ("Mom's birthday", "Mom's birthday"),
+        (" Dentist ", "Dentist"),
+    ],
+)
+def test_clean_title(title: str, expected: str) -> None:
+    assert clean_title(title) == expected
 
 
 def test_recover_title_refuses_long_prose() -> None:

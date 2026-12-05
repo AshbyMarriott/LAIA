@@ -109,8 +109,8 @@ _TOPIC_WORDS = (
 
 
 def _message_from_prompt(user: str) -> str:
-    body = user.split("Context JSON:", 1)[0]
-    return body.replace("User message:", "", 1).strip()
+    body = user.rsplit("User message:", 1)[-1]
+    return body.split("Context JSON:", 1)[0].strip()
 
 
 def _strip_quotes(text: str) -> str:

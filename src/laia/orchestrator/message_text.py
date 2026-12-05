@@ -49,15 +49,40 @@ _RENAME_PATTERNS = tuple(
     )
 )
 
+_ORDINALS = {"first": 0, "second": 1, "third": 2, "fourth": 3, "fifth": 4, "last": -1}
 _REFERENCE_WORDS = frozenset(
-    {"a", "an", "the", "my", "it", "its", "this", "that", "one", "event", "entry"}
+    {"a", "an", "the", "my", "it", "its", "this", "that", "one", "event", "entry", *_ORDINALS}
 )
+_ORDINAL_RE = re.compile(rf"\b({'|'.join(_ORDINALS)})\b(?=\s+(?:one|event)\b|\s*[.!?]*$)", re.I)
+# "that" and "this" count only where they stand for an event, not in "the thing that starts".
+_POINTER_RE = re.compile(
+    r"\b(?:it|its)\b"
+    r"|\b(?:this|that)\b(?=\s+(?:one|event|appointment|meeting|to|on|at|for)\b|\s*[.!?]*$)",
+    re.IGNORECASE,
+)
+_WRAPPING_QUOTES = "\"'“”‘’"
 
 
 def is_reference_only(text: str) -> bool:
     """True for text like "it" or "that event", which names no particular event."""
     words = re.findall(r"[a-z0-9'’-]+", text.lower())
     return all(word in _REFERENCE_WORDS for word in words)
+
+
+def ordinal_reference(message: str) -> int | None:
+    """Return the list index meant by "the second one" or "the last event", if any."""
+    match = _ORDINAL_RE.search(message)
+    return _ORDINALS[match.group(1).lower()] if match else None
+
+
+def points_at_something(message: str) -> bool:
+    """True if the message uses a word like "it" or "that" that needs an antecedent."""
+    return _POINTER_RE.search(message) is not None
+
+
+def clean_title(title: str) -> str:
+    """Remove quotes a model copied along with the title."""
+    return title.strip().strip(_WRAPPING_QUOTES).strip()
 
 
 def parse_rename(message: str) -> RenameRequest | None:

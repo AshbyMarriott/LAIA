@@ -93,7 +93,7 @@ curl -s -X POST http://127.0.0.1:8000/api/assistant/chat \
   -d '{"message": "Create a dentist appointment next Tuesday at 2pm"}'
 ```
 
-Conversation state supports clarification, disambiguation, and delete confirmation via `conversation_id`.
+Conversation state supports clarification, disambiguation, and delete confirmation via `conversation_id`. It also keeps recent history and the events just discussed, so follow-ups like "rename it" work. This state lives in memory, so restarting the API clears it.
 
 ### Optional CLI
 
@@ -169,7 +169,8 @@ the accompanying `*.summary.json`.
 | `OLLAMA_BASE_URL` | Usually `http://ollama:11434` in Compose |
 | `OLLAMA_MODEL` | Selected model after bakeoff |
 | `LAIA_TIMEZONE` | Default IANA timezone |
-| `CONVERSATION_TTL_MINUTES` | Pending state TTL (default 15) |
+| `CONVERSATION_TTL_MINUTES` | Pending clarification/confirmation TTL (default 15) |
+| `CONVERSATION_HISTORY_TTL_MINUTES` | Idle conversation history TTL (default 720) |
 | `LOG_LEVEL` | Default `INFO` |
 
 ## Project layout
