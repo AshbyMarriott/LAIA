@@ -128,11 +128,37 @@ PYTHONPATH=src python -m evals.harness.run --dry-run
 PYTHONPATH=src python -m evals.harness.run \
   --utterances evals/utterances/full_suite.json \
   --model qwen2.5:7b
+
+# Harness smoke run without a live Ollama (deterministic heuristics, not accuracy):
+PYTHONPATH=src python -m evals.harness.run \
+  --utterances evals/utterances/full_suite.json --mock
 ```
+
+Each utterance runs against a freshly reset database. Utterances that reference
+existing events declare a `seed` fixture (`standard`, `two_dentists`,
+`pending_delete`); seeded rows and all date-relative expectations
+("tomorrow", "next Tuesday", "this weekend", "in two hours", "end of the
+month") are resolved **relative to the run date**, so the suite stays valid
+whenever it is executed.
+
+Grading is strict:
+
+- `expect_action: true` requires the command to actually execute (a pending
+  clarification does not count) and verifies `expected_title_contains`,
+  `expect_all_day`, and the run-date-relative `expected_start` against the
+  database row.
+- `expect_pending_type` requires the pending to be for the expected command;
+  delete confirmations are checked against the target event.
+- Searches verify `expect_min_results` / `expected_result_titles`.
+- `none` / `unclear` / `multi_intent` must produce neither an action nor a
+  pending calendar workflow.
+- Any executed write the utterance did not call for (including a delete after
+  the user answers "no") is counted as a `silent_wrong_write`.
 
 See [`evals/MODEL_BAKEOFF.md`](evals/MODEL_BAKEOFF.md) for model comparison steps.
 
-Results are written to `evals/results/*.jsonl`.
+Results are written to `evals/results/*.jsonl` with a per-category breakdown in
+the accompanying `*.summary.json`.
 
 ## Environment variables
 

@@ -121,6 +121,10 @@ def _resolve_update_bounds(
     has_start_change = bool(new_date_expression or new_time_expression)
     has_end_change = bool(new_end_date_expression or new_end_time_expression)
 
+    # Resolve partial patches relative to the event being edited, not the wall
+    # clock, so "move the end to July 20" stays within the event's own year.
+    anchor = local_start
+
     if all_day:
         start_expr = new_date_expression or local_start.date().isoformat()
         end_expr = new_end_date_expression or _inclusive_all_day_end(local_end).isoformat()
@@ -129,6 +133,7 @@ def _resolve_update_bounds(
             end_date_expression=end_expr,
             all_day=True,
             timezone=tz_name,
+            now=anchor,
         )
 
     # Timed: end-only keeps the existing start clock.
@@ -139,6 +144,7 @@ def _resolve_update_bounds(
             end_date_expression=new_end_date_expression or local_end.date().isoformat(),
             end_time_expression=new_end_time_expression or local_end.strftime("%H:%M"),
             timezone=tz_name,
+            now=anchor,
         )
 
     # Timed: start-date-only keeps local clock and duration.
@@ -154,6 +160,7 @@ def _resolve_update_bounds(
             or int((event.end_at - event.start_at).total_seconds() // 60),
             timezone=tz_name,
             default_duration_minutes=default_duration_minutes,
+            now=anchor,
         )
 
     return resolve_event_bounds(
@@ -166,6 +173,7 @@ def _resolve_update_bounds(
         all_day=False,
         timezone=tz_name,
         default_duration_minutes=default_duration_minutes,
+        now=anchor,
     )
 
 
@@ -206,6 +214,8 @@ _SEARCH_QUERY_NOISE = frozenset(
         "schedule",
         "schedules",
         "search",
+        "session",
+        "sessions",
         "show",
         "the",
         "this",
@@ -229,7 +239,7 @@ def _effective_search_query(query: str | None) -> str | None:
         return None
     tokens = [
         token
-        for token in re.findall(r"[a-z0-9']+", query.lower())
+        for token in re.findall(r"[a-z0-9'-]+", query.lower())
         if token not in _SEARCH_QUERY_NOISE
     ]
     if not tokens:
@@ -728,6 +738,12 @@ class Orchestrator:
             patch["end_at"] = bounds.end_at
             patch["all_day"] = bounds.all_day
             patch["timezone"] = bounds.timezone
+        elif slots.duration_minutes and not all_day:
+            # Duration-only change ("make it 90 minutes"): keep start, move end.
+            if slots.duration_minutes <= 0:
+                return self._response(state, "Duration must be positive.")
+            patch["start_at"] = event.start_at
+            patch["end_at"] = event.start_at + timedelta(minutes=slots.duration_minutes)
 
         if not patch:
             return self._response(state, "I couldn't tell what to change. What should I update?")

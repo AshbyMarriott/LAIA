@@ -143,3 +143,31 @@ async def test_healthz(client: AsyncClient) -> None:
     response = await client.get("/healthz")
     assert response.status_code == 200
     assert response.json()["status"] == "ok"
+
+
+async def test_search_matches_all_query_tokens(client: AsyncClient, api_headers: dict) -> None:
+    for title in ("Flight to NYC", "Flight home", "Gym"):
+        resp = await client.post(
+            "/api/events",
+            headers=api_headers,
+            json={
+                "title": title,
+                "start_at": "2026-12-12T06:15:00-06:00",
+                "end_at": "2026-12-12T07:15:00-06:00",
+                "timezone": "America/Chicago",
+            },
+        )
+        assert resp.status_code == 201, resp.text
+
+    # Every token must match: "flight nyc" finds only the NYC flight.
+    resp = await client.get("/api/events", params={"q": "flight nyc"}, headers=api_headers)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["total"] == 1
+    assert body["items"][0]["title"] == "Flight to NYC"
+
+    # A token matching nothing yields no results even if another token matches.
+    resp = await client.get(
+        "/api/events", params={"q": "flight zurich"}, headers=api_headers
+    )
+    assert resp.json()["total"] == 0
