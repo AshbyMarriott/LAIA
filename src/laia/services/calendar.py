@@ -61,14 +61,17 @@ class CalendarService:
     ) -> tuple[list[Event], int]:
         filters = []
         if query:
-            pattern = f"%{query.strip()}%"
-            filters.append(
-                or_(
-                    Event.title.ilike(pattern),
-                    Event.description.ilike(pattern),
-                    Event.location.ilike(pattern),
+            # Match every word of the query independently (AND of per-token
+            # substring matches) so "flight NYC" still finds "Flight to NYC".
+            for token in query.strip().split():
+                pattern = f"%{token}%"
+                filters.append(
+                    or_(
+                        Event.title.ilike(pattern),
+                        Event.description.ilike(pattern),
+                        Event.location.ilike(pattern),
+                    )
                 )
-            )
         if start is not None:
             filters.append(Event.end_at >= start)
         if end is not None:

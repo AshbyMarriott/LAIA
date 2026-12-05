@@ -214,6 +214,8 @@ _SEARCH_QUERY_NOISE = frozenset(
         "schedule",
         "schedules",
         "search",
+        "session",
+        "sessions",
         "show",
         "the",
         "this",

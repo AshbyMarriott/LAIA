@@ -78,6 +78,13 @@ def _next_month_day(today: date, month: int, day: int) -> date:
     return date(today.year, month, day)
 
 
+def _this_weekend_day(today: date) -> date:
+    """A day inside "this weekend": the upcoming Saturday, or today on a weekend."""
+    if today.weekday() == 6:  # Sunday: the weekend is already half over.
+        return today
+    return today + timedelta(days=(5 - today.weekday()) % 7)
+
+
 def _standard_seed_events(now: datetime) -> list[tuple[str, datetime, int, dict[str, Any]]]:
     """Standard fixture, positioned relative to the run date.
 
@@ -111,8 +118,8 @@ def _standard_seed_events(now: datetime) -> list[tuple[str, datetime, int, dict[
         # Weekday-relative references.
         ("Walking meeting", at(next_weekday(today, _WEEKDAY_NAMES["friday"]), 14, 0), 30, {}),
         ("Team sync", at(next_weekday(today, _WEEKDAY_NAMES["tuesday"]), 10, 0), 30, {}),
-        # "this weekend"
-        ("Farmers market", at(next_weekday(today, _WEEKDAY_NAMES["saturday"]), 9, 0), 60, {}),
+        # "this weekend": the current weekend when already underway, else the next one.
+        ("Farmers market", at(_this_weekend_day(today), 9, 0), 60, {}),
         # Absolute references that the app resolves within the current year.
         ("Haircut", at(_next_month_day(today, 9, 1), 16, 30), 45, {}),
         ("Summer planning", at(_next_month_day(today, 7, 1), 10, 0), 60, {}),
@@ -212,8 +219,12 @@ def _expected_start_matches(
                 # "today at 7pm" uttered after 7pm may legitimately roll over.
                 candidate_days.append(today + timedelta(days=1))
     elif "weekday" in spec:
-        day = next_weekday(today, _WEEKDAY_NAMES[spec["weekday"].lower()])
+        weekday = _WEEKDAY_NAMES[spec["weekday"].lower()]
+        day = next_weekday(today, weekday)
         candidate_days.extend([day, day + timedelta(days=7)])
+        if today.weekday() == weekday:
+            # "this Saturday" uttered on a Saturday can legitimately mean today.
+            candidate_days.append(today)
     elif spec.get("month_end"):
         candidate_days.append(end_of_month(today))
     elif "month_day" in spec:

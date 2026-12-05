@@ -637,3 +637,69 @@ async def test_search_query_preserves_hyphenated_terms(
     assert response.action is not None
     assert response.action.command == "get_event"
     assert "Parent-teacher" in response.reply
+
+
+@pytest.mark.asyncio
+async def test_get_event_query_with_filler_words_matches(
+    session: AsyncSession, store: ConversationStore
+) -> None:
+    """'flight to NYC' must match the 'Flight to NYC' row even after noise filtering."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    cal = CalendarService(session)
+    tz = ZoneInfo("America/Chicago")
+    await cal.create_event(
+        EventCreate(
+            title="Flight to NYC",
+            start_at=datetime(2026, 12, 12, 6, 15, tzinfo=tz),
+            end_at=datetime(2026, 12, 12, 9, 15, tzinfo=tz),
+            timezone="America/Chicago",
+        )
+    )
+    await session.commit()
+
+    fake = FakeOllama(
+        [
+            classify(CommandName.GET_EVENT),
+            get_slots(query="flight to NYC"),
+        ]
+    )
+    orch = Orchestrator(session, ollama=fake, store=store)  # type: ignore[arg-type]
+    response = await orch.handle(message="Tell me about my flight to NYC")
+    assert response.action is not None
+    assert response.action.command == "get_event"
+    assert "Flight to NYC" in response.reply
+
+
+@pytest.mark.asyncio
+async def test_delete_gym_session_matches_gym_event(
+    session: AsyncSession, store: ConversationStore
+) -> None:
+    """'gym session' must resolve to the event titled just 'Gym'."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    cal = CalendarService(session)
+    tz = ZoneInfo("America/Chicago")
+    event = await cal.create_event(
+        EventCreate(
+            title="Gym",
+            start_at=datetime(2026, 12, 12, 18, 0, tzinfo=tz),
+            end_at=datetime(2026, 12, 12, 19, 0, tzinfo=tz),
+            timezone="America/Chicago",
+        )
+    )
+    await session.commit()
+
+    fake = FakeOllama(
+        [
+            classify(CommandName.DELETE_EVENT),
+            delete_slots(query="gym session"),
+        ]
+    )
+    orch = Orchestrator(session, ollama=fake, store=store)  # type: ignore[arg-type]
+    response = await orch.handle(message="Delete my gym session")
+    assert response.pending is not None
+    assert response.pending.type == "confirmation"
+    assert response.pending.target_event_id == str(event.id)

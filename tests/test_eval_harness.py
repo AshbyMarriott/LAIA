@@ -273,6 +273,13 @@ def test_expected_start_specs() -> None:
     assert _expected_start_matches(spec, next_friday, now=now)[0]
     assert not _expected_start_matches(spec, friday + timedelta(days=1), now=now)[0]
 
+    # "this Saturday" uttered on a Saturday may mean today.
+    saturday_now = datetime(2026, 12, 5, 8, 0, tzinfo=TZ)
+    today_event = datetime(2026, 12, 5, 11, 0, tzinfo=TZ)
+    assert _expected_start_matches(
+        {"weekday": "saturday", "time": "11:00"}, today_event, now=saturday_now
+    )[0]
+
     # today rolls to tomorrow only when the time has passed
     late_now = datetime(2026, 11, 23, 20, 0, tzinfo=TZ)
     tonight_spec = {"days_from_today": 0, "time": "19:00"}
@@ -303,6 +310,14 @@ def test_standard_seed_is_relative_to_run_date() -> None:
     assert events["Walking meeting"].date() > now.date()
     assert events["Team sync"].weekday() == 1
     assert events["Farmers market"].weekday() == 5
+    # On a weekend, "this weekend" includes today — the fixture must too.
+    from datetime import date
+
+    from evals.harness.run import _this_weekend_day
+
+    assert _this_weekend_day(date(2026, 12, 5)) == date(2026, 12, 5)  # Saturday
+    assert _this_weekend_day(date(2026, 12, 6)) == date(2026, 12, 6)  # Sunday
+    assert _this_weekend_day(date(2026, 12, 1)) == date(2026, 12, 5)  # Tuesday
     assert (events["Haircut"].month, events["Haircut"].day) == (9, 1)
     assert (events["Summer planning"].month, events["Summer planning"].day) == (7, 1)
     assert "Parent-teacher conference" in events
