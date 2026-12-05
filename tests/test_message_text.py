@@ -60,6 +60,27 @@ def test_parse_rename(message: str, target: str | None, new_title: str, quoted: 
 
 
 @pytest.mark.parametrize(
+    ("message", "target", "new_title"),
+    [
+        ('Rename " " to Cleaning', None, "Cleaning"),
+        ('Rename " " to "Cleaning"', None, "Cleaning"),
+        ('Rename "Dentist" and " " to "Cleaning"', 'Dentist and', "Cleaning"),
+    ],
+)
+def test_parse_rename_survives_blank_quotes(
+    message: str, target: str | None, new_title: str
+) -> None:
+    parsed = parse_rename(message)
+    assert parsed is not None
+    assert parsed.target == target
+    assert parsed.new_title == new_title
+
+
+def test_parse_rename_rejects_blank_new_title() -> None:
+    assert parse_rename('Rename dentist to " "') is None
+
+
+@pytest.mark.parametrize(
     "message",
     [
         "Move dentist to Friday",

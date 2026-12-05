@@ -63,6 +63,15 @@ logger = logging.getLogger(__name__)
 _Slots = TypeVar("_Slots", bound=BaseModel)
 
 
+def _log_fallback(helper: str, use: str) -> None:
+    """Record that code changed an outcome the model left incomplete.
+
+    Search logs for "fallback helper=" to see which helpers earn their keep. This never
+    includes message or event text, so it is safe at the default log level.
+    """
+    logger.info("fallback helper=%s use=%s", helper, use)
+
+
 def _format_day(day: date) -> str:
     return f"{day.strftime('%B')} {day.day}"
 
@@ -290,22 +299,34 @@ def _same_text(left: str | None, right: str | None) -> bool:
     return (left or "").strip().casefold() == (right or "").strip().casefold()
 
 
+def _log_if_reference_only(query: str | None) -> None:
+    if query and is_reference_only(query):
+        _log_fallback("is_reference_only", "discard_query")
+
+
 def _update_target_query(query: str | None, message: str) -> str | None:
     """Pick the update's lookup query, repairing a rename's target if the model missed it."""
+    _log_if_reference_only(query)
     rename = parse_rename(message)
     if rename is None:
         return query
     if _locate_query(query) and not _same_text(query, rename.new_title):
         return query
+    if rename.target:
+        _log_fallback("parse_rename", "update_target")
     return rename.target
 
 
 def _lookup_query(query: str | None, message: str) -> str | None:
     """Pick a get/delete lookup query, falling back to quoted text in the message."""
+    _log_if_reference_only(query)
     if _locate_query(query):
         return query
     phrases = quoted_phrases(message)
-    return phrases[0] if phrases else None
+    if not phrases:
+        return None
+    _log_fallback("quoted_phrases", "lookup_query")
+    return phrases[0]
 
 
 def _drop_unchanged(patch: dict[str, Any], event: Event) -> dict[str, Any]:
@@ -396,7 +417,7 @@ def _fill_missing_title(slots: CreateEventSlots, message: str) -> CreateEventSlo
     question = (slots.clarification_question or "").lower()
     if any(hint in question for hint in _TITLE_QUESTION_HINTS):
         update |= {"needs_clarification": False, "clarification_question": None}
-    logger.info("recovered missing title from message")
+    _log_fallback("recover_title", "create_title")
     return slots.model_copy(update=update)
 
 
@@ -635,7 +656,6 @@ class Orchestrator:
                 "What should I call this event?",
             )
 
-        title = clean_title(slots.title) or slots.title
         all_day = bool(slots.all_day)
         try:
             bounds = resolve_event_bounds(
@@ -651,6 +671,9 @@ class Orchestrator:
         except DateResolutionError as exc:
             return self._ask_create_clarification(state, slots, str(exc))
 
+        title = clean_title(slots.title) or slots.title
+        if title != slots.title.strip():
+            _log_fallback("clean_title", "create_title")
         event = await self.calendar.create_event(
             EventCreate(
                 title=title,
@@ -789,11 +812,13 @@ class Orchestrator:
         """Find recent events the message points at with "it" or "the second one"."""
         ordinal = ordinal_reference(message)
         if ordinal is not None:
+            helper = "ordinal_reference"
             try:
                 recent = [state.recent_events[ordinal]]
             except IndexError:
                 return None
         elif points_at_something(message):
+            helper = "points_at_something"
             recent = list(state.recent_events)
         else:
             return None
@@ -806,6 +831,7 @@ class Orchestrator:
                 self.store.forget_event(state.conversation_id, entry.id)
         if not items:
             return None
+        _log_fallback(helper, "recent_events")
         return _Candidates(items=items, total=len(items), targeted=True)
 
     async def _find_target(
@@ -1014,12 +1040,17 @@ class Orchestrator:
             slots = UpdateEventSlots.model_validate(merged)
 
         if slots.title:
-            slots = slots.model_copy(update={"title": clean_title(slots.title) or slots.title})
+            cleaned = clean_title(slots.title) or slots.title
+            if cleaned != slots.title.strip():
+                _log_fallback("clean_title", "update_title")
+            slots = slots.model_copy(update={"title": cleaned})
 
         rename = parse_rename(message)
         if rename and (
             rename.quoted or not slots.title or _same_text(slots.title, event.title)
         ):
+            if slots.title != rename.new_title:
+                _log_fallback("parse_rename", "update_title")
             slots = slots.model_copy(update={"title": rename.new_title})
 
         # An all-day event can't become timed without a time, so a bare false is a stray default.
@@ -1298,6 +1329,8 @@ class Orchestrator:
         original_message = state.original_message or text
         pending_slots = state.pending_slots
         phrases = quoted_phrases(text)
+        if phrases:
+            _log_fallback("quoted_phrases", "which_event_reply")
         found = await self._resolve_candidates(
             query=phrases[0] if phrases else text,
             date_expression=None,

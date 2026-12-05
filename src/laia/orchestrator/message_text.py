@@ -16,14 +16,14 @@ _QUOTED = re.compile(
 )
 
 
+def _quoted_text(match: re.Match[str]) -> str:
+    return next(group for group in match.groups() if group).strip()
+
+
 def quoted_phrases(message: str) -> list[str]:
-    """Return quoted phrases in order, accepting the curly quotes iOS types by default."""
-    phrases = []
-    for match in _QUOTED.finditer(message):
-        phrase = next(group for group in match.groups() if group).strip()
-        if phrase:
-            phrases.append(phrase)
-    return phrases
+    """Return non-blank quoted phrases in order, including the curly quotes iOS types."""
+    phrases = (_quoted_text(match) for match in _QUOTED.finditer(message))
+    return [phrase for phrase in phrases if phrase]
 
 
 @dataclass(frozen=True)
@@ -87,9 +87,14 @@ def clean_title(title: str) -> str:
 
 def parse_rename(message: str) -> RenameRequest | None:
     """Parse an explicit rename such as: Change the title of X to "Y"."""
-    phrases = quoted_phrases(message)
-    index = iter(range(len(phrases)))
-    masked = _QUOTED.sub(lambda _: _PLACEHOLDER.format(next(index)), message.strip())
+    # Every quote gets a placeholder, even a blank one, so the indexes always line up.
+    phrases: list[str] = []
+
+    def mask(match: re.Match[str]) -> str:
+        phrases.append(_quoted_text(match))
+        return _PLACEHOLDER.format(len(phrases) - 1)
+
+    masked = _QUOTED.sub(mask, message.strip())
 
     def restore(text: str) -> str:
         return _PLACEHOLDER_RE.sub(lambda m: phrases[int(m.group(1))], text).strip()
