@@ -121,6 +121,28 @@ def _try_relative_weekday(expression: str, base: datetime) -> datetime | None:
     return None
 
 
+_MONTH_END_RE = re.compile(
+    r"^(?:at\s+the\s+|the\s+)?end\s+of\s+(?:the\s+|this\s+)?month\b[,\s]*(.*)$",
+    re.IGNORECASE,
+)
+
+
+def _try_month_end(expression: str, base: datetime, timezone: str) -> datetime | None:
+    """Handle '(at the) end of the month [<time>]' which dateparser misses."""
+    match = _MONTH_END_RE.match(expression.strip())
+    if match is None:
+        return None
+    tz = _zone(timezone)
+    day = end_of_month(base.date())
+    remainder = match.group(1).strip()
+    if remainder:
+        # dateparser rejects tz-aware RELATIVE_BASE together with TIMEZONE settings,
+        # so anchor with a naive midnight on the month-end day.
+        anchor = datetime.combine(day, time(0, 0))
+        return _parse_expression(remainder, base=anchor, timezone=timezone)
+    return datetime.combine(day, time(0, 0), tzinfo=tz)
+
+
 def _parse_expression(
     expression: str,
     *,
@@ -129,14 +151,21 @@ def _parse_expression(
     prefer_future: bool = True,
 ) -> datetime:
     tz = _zone(timezone)
+    month_end = _try_month_end(expression, base, timezone)
+    if month_end is not None:
+        return month_end
     relative = _try_relative_weekday(expression, base)
     if relative is not None:
         return relative.astimezone(tz) if relative.tzinfo else relative.replace(tzinfo=tz)
 
+    # dateparser mis-parses some expressions (e.g. bare times like "2pm") when
+    # RELATIVE_BASE is timezone-aware alongside the TIMEZONE setting, so hand it
+    # the naive local wall clock instead.
+    naive_base = base.astimezone(tz).replace(tzinfo=None) if base.tzinfo else base
     settings = {
         "TIMEZONE": timezone,
         "RETURN_AS_TIMEZONE_AWARE": True,
-        "RELATIVE_BASE": base,
+        "RELATIVE_BASE": naive_base,
         "PREFER_DATES_FROM": "future" if prefer_future else "current_period",
         "PREFER_DAY_OF_MONTH": "first",
     }
@@ -258,6 +287,25 @@ _NEXT_WEEK_PHRASES = frozenset(
         "the upcoming week",
     }
 )
+_THIS_WEEKEND_PHRASES = frozenset(
+    {
+        "this weekend",
+        "the weekend",
+        "weekend",
+        "this coming weekend",
+        "the coming weekend",
+        "coming weekend",
+        "over the weekend",
+        "on the weekend",
+    }
+)
+_NEXT_WEEKEND_PHRASES = frozenset(
+    {
+        "next weekend",
+        "the next weekend",
+        "the following weekend",
+    }
+)
 _THIS_MONTH_PHRASES = frozenset(
     {
         "this month",
@@ -309,6 +357,19 @@ def _try_period_bounds(
         return (
             datetime.combine(today, time.min, tzinfo=tz),
             datetime.combine(end_day, time.max, tzinfo=tz),
+        )
+
+    if text in _THIS_WEEKEND_PHRASES or text in _NEXT_WEEKEND_PHRASES:
+        # Saturday/Sunday of the upcoming (or current, if already underway) weekend.
+        saturday = today + timedelta(days=(5 - today.weekday()) % 7)
+        if today.weekday() == 6:  # Sunday: "this weekend" is still today.
+            saturday = today - timedelta(days=1)
+        if text in _NEXT_WEEKEND_PHRASES:
+            saturday += timedelta(days=7)
+        sunday = saturday + timedelta(days=1)
+        return (
+            datetime.combine(saturday, time.min, tzinfo=tz),
+            datetime.combine(sunday, time.max, tzinfo=tz),
         )
 
     if text in _THIS_MONTH_PHRASES:

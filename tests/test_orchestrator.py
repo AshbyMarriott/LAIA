@@ -568,3 +568,72 @@ async def test_none_command(session: AsyncSession, store: ConversationStore) -> 
     response = await orch.handle(message="What's the capital of France?")
     assert response.action is None
     assert response.pending is None
+
+
+@pytest.mark.asyncio
+async def test_update_duration_only_moves_end(
+    session: AsyncSession, store: ConversationStore
+) -> None:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    cal = CalendarService(session)
+    tz = ZoneInfo("America/Chicago")
+    event = await cal.create_event(
+        EventCreate(
+            title="Interview with Acme",
+            start_at=datetime(2026, 11, 5, 15, 0, tzinfo=tz),
+            end_at=datetime(2026, 11, 5, 16, 0, tzinfo=tz),
+            timezone="America/Chicago",
+        )
+    )
+    await session.commit()
+
+    fake = FakeOllama(
+        [
+            classify(CommandName.UPDATE_EVENT),
+            update_slots(query="interview"),
+            update_slots(duration_minutes=90),
+        ]
+    )
+    orch = Orchestrator(session, ollama=fake, store=store)  # type: ignore[arg-type]
+    response = await orch.handle(message="Make my interview 90 minutes long")
+    assert response.action is not None
+    assert response.action.command == "update_event"
+    updated = await cal.get_event(event.id)
+    local_start = updated.start_at.astimezone(tz)
+    local_end = updated.end_at.astimezone(tz)
+    assert (local_start.hour, local_start.minute) == (15, 0)
+    assert (local_end.hour, local_end.minute) == (16, 30)
+
+
+@pytest.mark.asyncio
+async def test_search_query_preserves_hyphenated_terms(
+    session: AsyncSession, store: ConversationStore
+) -> None:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    cal = CalendarService(session)
+    tz = ZoneInfo("America/Chicago")
+    await cal.create_event(
+        EventCreate(
+            title="Parent-teacher conference",
+            start_at=datetime(2026, 12, 10, 17, 0, tzinfo=tz),
+            end_at=datetime(2026, 12, 10, 18, 0, tzinfo=tz),
+            timezone="America/Chicago",
+        )
+    )
+    await session.commit()
+
+    fake = FakeOllama(
+        [
+            classify(CommandName.GET_EVENT),
+            get_slots(query="parent-teacher"),
+        ]
+    )
+    orch = Orchestrator(session, ollama=fake, store=store)  # type: ignore[arg-type]
+    response = await orch.handle(message="Get my parent-teacher conference")
+    assert response.action is not None
+    assert response.action.command == "get_event"
+    assert "Parent-teacher" in response.reply

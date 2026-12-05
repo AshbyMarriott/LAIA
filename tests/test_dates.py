@@ -208,3 +208,76 @@ def test_search_range_next_month_is_full_next_calendar_month() -> None:
     assert start is not None and end is not None
     assert start.isoformat().startswith("2026-08-01T00:00:00")
     assert end.date().isoformat() == "2026-08-31"
+
+
+def test_search_range_this_weekend() -> None:
+    # NOW is Thursday July 9 2026 -> weekend is Sat July 11 / Sun July 12.
+    start, end = resolve_range(
+        start_date_expression="this weekend",
+        end_date_expression="this weekend",
+        timezone=TZ,
+        now=NOW,
+    )
+    assert start is not None and end is not None
+    assert start.isoformat().startswith("2026-07-11T00:00:00")
+    assert end.date().isoformat() == "2026-07-12"
+    assert end.hour == 23 and end.minute == 59
+
+
+def test_search_range_weekend_on_sunday_still_includes_today() -> None:
+    sunday = datetime(2026, 7, 12, 9, 0, tzinfo=ZoneInfo(TZ))
+    start, end = resolve_range(
+        start_date_expression="this weekend",
+        end_date_expression="this weekend",
+        timezone=TZ,
+        now=sunday,
+    )
+    assert start is not None and end is not None
+    assert start.date().isoformat() == "2026-07-11"
+    assert end.date().isoformat() == "2026-07-12"
+
+
+def test_search_range_next_weekend() -> None:
+    start, end = resolve_range(
+        start_date_expression="next weekend",
+        end_date_expression="next weekend",
+        timezone=TZ,
+        now=NOW,
+    )
+    assert start is not None and end is not None
+    assert start.date().isoformat() == "2026-07-18"
+    assert end.date().isoformat() == "2026-07-19"
+
+
+def test_end_of_the_month_with_time() -> None:
+    bounds = resolve_event_bounds(
+        date_expression="at the end of the month",
+        time_expression="10am",
+        timezone=TZ,
+        now=NOW,
+    )
+    assert bounds.start_at.isoformat().startswith("2026-07-31T10:00:00")
+    assert bounds.end_at.isoformat().startswith("2026-07-31T11:00:00")
+
+
+def test_end_of_month_all_day() -> None:
+    bounds = resolve_event_bounds(
+        date_expression="end of the month",
+        all_day=True,
+        timezone=TZ,
+        now=NOW,
+    )
+    assert bounds.all_day is True
+    assert bounds.start_at.date().isoformat() == "2026-07-31"
+
+
+def test_time_only_expression_with_aware_now() -> None:
+    # Regression: dateparser returns None for bare times when RELATIVE_BASE is
+    # timezone-aware; ensure time-only resolution works with an aware `now`.
+    bounds = resolve_event_bounds(
+        date_expression=None,
+        time_expression="2pm",
+        timezone=TZ,
+        now=NOW,
+    )
+    assert bounds.start_at.isoformat().startswith("2026-07-09T14:00:00")
