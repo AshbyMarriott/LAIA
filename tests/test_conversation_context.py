@@ -738,3 +738,16 @@ async def test_update_reply_shows_a_changed_location(
     assert response.action is not None
     assert "123 Main St" in response.reply
     assert (await CalendarService(session).get_event(event.id)).location == "123 Main St"
+
+
+async def test_search_reply_hides_event_ids_but_the_action_keeps_them(
+    session: AsyncSession, store: ConversationStore
+) -> None:
+    event = await _add_event(session, "Dentist")
+    response = await _orch(session, store, FakeOllama(_search("dentist"))).handle(
+        message="Find my dentist"
+    )
+    assert "Dentist" in response.reply
+    assert str(event.id) not in response.reply
+    assert response.action is not None
+    assert response.action.result["items"][0]["id"] == str(event.id)

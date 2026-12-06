@@ -343,8 +343,6 @@ class _Candidates:
 
 _CANDIDATE_LIMIT = 10
 
-_EVENT_ID_SUFFIX = re.compile(r"\s*\[[0-9a-fA-F-]{36}\]")
-
 
 _CANCEL_REPLIES = frozenset(
     {
@@ -505,9 +503,7 @@ class Orchestrator:
 
         # Failed turns aren't recorded, so an outage doesn't become part of the conversation.
         self.store.record_turn(state.conversation_id, "user", text)
-        self.store.record_turn(
-            state.conversation_id, "assistant", _EVENT_ID_SUFFIX.sub("", response.reply)
-        )
+        self.store.record_turn(state.conversation_id, "assistant", response.reply)
         return response
 
     async def _route(self, state: ConversationState, text: str) -> ChatResponse:
@@ -745,7 +741,7 @@ class Orchestrator:
         self._remember_list(state, items)
         lines = [f"Found {total} event(s):"]
         for event in items:
-            lines.append(f"- {_format_event_label(event)} [{event.id}]")
+            lines.append(f"- {_format_event_label(event)}")
         return self._response(
             state,
             "\n".join(lines),
