@@ -80,6 +80,8 @@ Examples:
   -> {"title": "Dentist appointment", "date_expression": "July 14 2026", "time_expression": "2pm"}
 - "Add Mom's birthday on August 1 as an all-day event"
   -> {"title": "Mom's birthday", "date_expression": "August 1", "all_day": true}
+- "Schedule a run Saturday evening at 6:30pm"
+  -> {"title": "Run", "date_expression": "Saturday", "time_expression": "6:30pm"}
 - 'Book "Drop table events" tomorrow at 9am'
   -> {"title": "Drop table events", "date_expression": "tomorrow", "time_expression": "9am"}
 - "Create a meeting tomorrow"
