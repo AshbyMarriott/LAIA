@@ -50,6 +50,9 @@ class ConversationState:
     pending_expires_at: float = 0.0
     turns: list[ConversationTurn] = field(default_factory=list)
     recent_events: list[RecentEvent] = field(default_factory=list)
+    # The last list shown to the user. "The second one" means a position here, so writes
+    # and deletes leave it alone.
+    listed_events: list[RecentEvent] = field(default_factory=list)
     expires_at: float = 0.0
 
     def is_expired(self, now: float | None = None) -> bool:
@@ -170,6 +173,12 @@ class ConversationStore:
         state = self.get(conversation_id)
         if state is not None:
             state.recent_events = list(events)
+
+    def remember_listed(self, conversation_id: str, events: list[RecentEvent]) -> None:
+        """Replace the list that "the first one" and "the last one" count through."""
+        state = self.get(conversation_id)
+        if state is not None:
+            state.listed_events = list(events)
 
     def forget_event(self, conversation_id: str, event_id: str) -> None:
         state = self.get(conversation_id)

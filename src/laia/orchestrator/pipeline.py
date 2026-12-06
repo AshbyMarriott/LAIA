@@ -463,8 +463,14 @@ def _reply_created(event: Event) -> str:
     return f"Created event: {_format_event_label(event)}."
 
 
-def _reply_updated(event: Event) -> str:
-    return f"Updated event: {_format_event_label(event)}."
+def _reply_updated(event: Event, patch: dict[str, Any]) -> str:
+    """Name changed fields that the event label doesn't show."""
+    reply = f"Updated event: {_format_event_label(event)}."
+    if patch.get("location"):
+        reply += f"\nLocation: {event.location}"
+    if patch.get("description"):
+        reply += f"\nDescription: {event.description}"
+    return reply
 
 
 class Orchestrator:
@@ -535,6 +541,11 @@ class Orchestrator:
 
     def _remember(self, state: ConversationState, events: list[Event]) -> None:
         self.store.remember_events(state.conversation_id, [_recent_event(e) for e in events])
+
+    def _remember_list(self, state: ConversationState, events: list[Event]) -> None:
+        """Record events shown as a list, which ordinals like "the second one" count through."""
+        self._remember(state, events)
+        self.store.remember_listed(state.conversation_id, [_recent_event(e) for e in events])
 
     async def _dispatch(
         self, state: ConversationState, text: str, command: CommandName
@@ -724,13 +735,14 @@ class Orchestrator:
             limit=10,
         )
         if total == 0:
+            self.store.remember_listed(state.conversation_id, [])
             return self._response(
                 state,
                 "I couldn't find any matching events.",
                 action=ActionResult(command="search_events", result={"total": 0, "items": []}),
             )
 
-        self._remember(state, items)
+        self._remember_list(state, items)
         lines = [f"Found {total} event(s):"]
         for event in items:
             lines.append(f"- {_format_event_label(event)} [{event.id}]")
@@ -814,7 +826,7 @@ class Orchestrator:
         if ordinal is not None:
             helper = "ordinal_reference"
             try:
-                recent = [state.recent_events[ordinal]]
+                recent = [state.listed_events[ordinal]]
             except IndexError:
                 return None
         elif points_at_something(message):
@@ -845,6 +857,9 @@ class Orchestrator:
         timezone: str | None,
     ) -> _Candidates:
         """Locate the event a request means: named events win, then recent references."""
+        # Ordinals resolve in code against the list the user saw, not the model's E1, E2.
+        if ordinal_reference(message) is not None:
+            event_ref = None
         event = await self._referenced_event(state, event_ref, query, date_expression)
         if event is not None:
             return _Candidates(items=[event], total=1, targeted=True)
@@ -1130,7 +1145,7 @@ class Orchestrator:
         self._remember(state, [updated])
         return self._response(
             state,
-            _reply_updated(updated),
+            _reply_updated(updated, patch),
             action=ActionResult(command="update_event", result={"id": str(updated.id)}),
         )
 
@@ -1162,7 +1177,7 @@ class Orchestrator:
         original_message: str | None = None,
     ) -> ChatResponse:
         candidates = found.items
-        self._remember(state, candidates)
+        self._remember_list(state, candidates)
         options = [
             PendingDisambiguationOption(id=str(event.id), label=_format_event_label(event))
             for event in candidates

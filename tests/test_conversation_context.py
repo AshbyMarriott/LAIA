@@ -616,3 +616,125 @@ def test_stored_turns_are_capped() -> None:
     assert state is not None
     assert len(state.turns) < 500
     assert state.turns[-1].text == "message 499"
+
+
+# --- Ordinals keep pointing at the list the user saw ----------------------------------
+
+
+async def test_ordinals_still_mean_the_listed_events_after_an_update(
+    session: AsyncSession, store: ConversationStore
+) -> None:
+    first_event = await _add_event(session, "Dentist A", days_from_now=1)
+    last_event = await _add_event(session, "Dentist B", days_from_now=2)
+    fake = FakeOllama(
+        [
+            *_search("dentist"),
+            classify(CommandName.UPDATE_EVENT),
+            update_slots(title="Renamed"),
+            update_slots(title="Renamed"),
+            classify(CommandName.UPDATE_EVENT),
+            update_slots(location="Main St"),
+            update_slots(location="Main St"),
+        ]
+    )
+    orch = _orch(session, store, fake)
+    listed = await orch.handle(message="Find my dentist")
+    cid = listed.conversation_id
+    await orch.handle(message='Rename the first one to "Renamed"', conversation_id=cid)
+    await orch.handle(message="Set the location of the last one to Main St", conversation_id=cid)
+
+    calendar = CalendarService(session)
+    assert (await calendar.get_event(first_event.id)).location is None
+    assert (await calendar.get_event(last_event.id)).location == "Main St"
+
+
+async def test_ordinal_beats_a_model_ref_into_the_shorter_recent_list(
+    session: AsyncSession, store: ConversationStore
+) -> None:
+    await _add_event(session, "Dentist A", days_from_now=1)
+    await _add_event(session, "Dentist B", days_from_now=2)
+    fake = FakeOllama(
+        [
+            *_search("dentist"),
+            classify(CommandName.UPDATE_EVENT),
+            update_slots(location="Main St"),
+            update_slots(location="Main St"),
+            classify(CommandName.DELETE_EVENT),
+            delete_slots(event_ref="E1"),
+        ]
+    )
+    orch = _orch(session, store, fake)
+    listed = await orch.handle(message="Find my dentist")
+    cid = listed.conversation_id
+    await orch.handle(message="Set the location of the last one to Main St", conversation_id=cid)
+    response = await orch.handle(message="Delete the first one", conversation_id=cid)
+    assert response.pending is not None
+    assert "Dentist A" in response.reply
+
+
+async def test_ordinal_for_a_deleted_listed_event_asks_instead_of_shifting(
+    session: AsyncSession, store: ConversationStore
+) -> None:
+    await _add_event(session, "Dentist A", days_from_now=1)
+    await _add_event(session, "Dentist B", days_from_now=2)
+    await _add_event(session, "Dentist C", days_from_now=3)
+    fake = FakeOllama(
+        [
+            *_search("dentist"),
+            classify(CommandName.DELETE_EVENT),
+            delete_slots(),
+            confirm(confirmed=True),
+            classify(CommandName.DELETE_EVENT),
+            delete_slots(),
+        ]
+    )
+    orch = _orch(session, store, fake)
+    listed = await orch.handle(message="Find my dentist")
+    cid = listed.conversation_id
+    await orch.handle(message="Delete the second one", conversation_id=cid)
+    await orch.handle(message="yes", conversation_id=cid)
+    response = await orch.handle(message="Delete the second one", conversation_id=cid)
+    assert response.pending is not None
+    assert response.pending.type == "slot_clarification"
+    assert "Dentist C" not in response.reply
+
+
+async def test_ordinal_after_an_empty_search_asks_which_event(
+    session: AsyncSession, store: ConversationStore
+) -> None:
+    await _add_event(session, "Dentist A", days_from_now=1)
+    fake = FakeOllama(
+        [
+            *_search("dentist"),
+            *_search("nothing matches this"),
+            classify(CommandName.DELETE_EVENT),
+            delete_slots(),
+        ]
+    )
+    orch = _orch(session, store, fake)
+    listed = await orch.handle(message="Find my dentist")
+    cid = listed.conversation_id
+    await orch.handle(message="Find nothing matches this", conversation_id=cid)
+    response = await orch.handle(message="Delete the first one", conversation_id=cid)
+    assert response.pending is not None
+    assert response.pending.type == "slot_clarification"
+
+
+# --- Update replies show what changed -------------------------------------------------
+
+
+async def test_update_reply_shows_a_changed_location(
+    session: AsyncSession, store: ConversationStore
+) -> None:
+    event = await _add_event(session, "Dentist")
+    fake = FakeOllama(
+        [
+            classify(CommandName.UPDATE_EVENT),
+            update_slots(query="dentist", location="123 Main St"),
+            update_slots(location="123 Main St"),
+        ]
+    )
+    response = await _orch(session, store, fake).handle(message="Change the location to 123 Main St")
+    assert response.action is not None
+    assert "123 Main St" in response.reply
+    assert (await CalendarService(session).get_event(event.id)).location == "123 Main St"
