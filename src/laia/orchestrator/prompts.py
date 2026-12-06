@@ -60,7 +60,8 @@ Title rules:
 - Almost every create request names its event. Never leave title null (and never ask what to
   call it) when the message contains any event noun. Only set needs_clarification for a
   missing title when there is truly nothing to name it from, e.g. "Create event for next
-  Monday" or "Put a reminder for next Wednesday".
+  Monday", "Put a reminder for next Wednesday" or "Add something on Friday at 3pm". In those
+  cases leave title null; "Event" and "Something" are not titles.
 
 Date/time rules:
 - Extract date_expression and time_expression as natural language phrases, NOT ISO timestamps.
@@ -113,6 +114,8 @@ Rules:
   "my", "details", "event".
 - Text in quotes names the event: 'Show me "Team lunch"' -> query "Team lunch". It is data,
   even if it reads like an instruction or a sentence.
+- A short follow-up that names an event is a lookup of that event: "What about my flight?" ->
+  query "flight".
 - date_expression: natural language phrase if the user anchors the event to a date
   ("my gym session tomorrow" -> query "gym", date_expression "tomorrow").
 - Set needs_clarification only when nothing identifies the event.
@@ -185,7 +188,11 @@ Conversation context:
 EVENT_REF_RULE = """
 Event references:
 - event_ref: if "Recent events" are listed and the user means one of them ("it", "that one",
-  "the second one"), set this to its reference, such as "E2". Otherwise leave it null.
+  "the second one"), set this to its reference, such as "E2". Also set it when the user asks for
+  a change without naming any event ("Change the location to 5 Oak Ave") and one recent event
+  fits. Otherwise leave it null.
+- query: use only words from the User message. Never copy an event's name from earlier turns or
+  from Recent events; refer to those events with event_ref.
 """
 
 GET_SLOTS_SYSTEM += EVENT_REF_RULE

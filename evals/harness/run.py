@@ -583,23 +583,44 @@ def _check_writes(
     return problems, wrong_write
 
 
-class _FallbackRecorder(logging.Handler):
-    """Collects which message_text helpers fired, to show when code rescued a turn."""
+class _TurnRecorder(logging.Handler):
+    """Collects what the model returned and which helpers fired, to explain each turn."""
 
-    PREFIX = "fallback helper="
+    FALLBACK = "fallback helper="
+    MODEL_OUTPUT = "structured schema="
+    LOGGERS = {"laia.orchestrator.pipeline": logging.INFO, "laia.services.ollama": logging.DEBUG}
 
     def __init__(self) -> None:
-        super().__init__(level=logging.INFO)
+        super().__init__(level=logging.DEBUG)
         self.helpers: list[str] = []
+        self.outputs: list[str] = []
+        self._previous_levels: dict[str, int] = {}
+
+    def __enter__(self) -> _TurnRecorder:
+        for name, level in self.LOGGERS.items():
+            target = logging.getLogger(name)
+            self._previous_levels[name] = target.level
+            target.addHandler(self)
+            target.setLevel(level)
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        for name, level in self._previous_levels.items():
+            target = logging.getLogger(name)
+            target.removeHandler(self)
+            target.setLevel(level)
 
     def emit(self, record: logging.LogRecord) -> None:
         message = record.getMessage()
-        if message.startswith(self.PREFIX):
-            self.helpers.append(message.removeprefix(self.PREFIX).split()[0])
+        if message.startswith(self.FALLBACK):
+            self.helpers.append(message.removeprefix(self.FALLBACK).split()[0])
+        elif message.startswith(self.MODEL_OUTPUT):
+            self.outputs.append(message.removeprefix(self.MODEL_OUTPUT))
 
-    def take(self) -> list[str]:
-        helpers, self.helpers = self.helpers, []
-        return helpers
+    def take(self) -> tuple[list[str], list[str]]:
+        taken = self.helpers, self.outputs
+        self.helpers, self.outputs = [], []
+        return taken
 
 
 async def _run_conversation(
@@ -617,17 +638,11 @@ async def _run_conversation(
         ctx = await _seed(session, conversation.get("seed"), now=now)
     keys: dict[str, str] = dict(ctx.get("event_ids", {}))
 
-    fallback_logger = logging.getLogger("laia.orchestrator.pipeline")
-    recorder = _FallbackRecorder()
-    previous_level = fallback_logger.level
-    fallback_logger.addHandler(recorder)
-    fallback_logger.setLevel(logging.INFO)
-
     turns: list[dict[str, Any]] = []
     conversation_id: str | None = None
     wrong_write = False
     failed_turn: int | None = None
-    try:
+    with _TurnRecorder() as recorder:
         # Each turn gets its own session and commit, like an API request.
         for index, turn in enumerate(conversation["turns"], start=1):
             started = time.perf_counter()
@@ -666,6 +681,7 @@ async def _run_conversation(
             except Exception as exc:  # noqa: BLE001
                 problems.append(f"exception: {exc}")
 
+            fallbacks, model_outputs = recorder.take()
             turns.append(
                 {
                     "message": turn["message"],
@@ -673,7 +689,8 @@ async def _run_conversation(
                     "actual_command": actual,
                     "pending_type": response.pending.type if response and response.pending else None,
                     "wrong_write": turn_wrong,
-                    "fallbacks": recorder.take(),
+                    "fallbacks": fallbacks,
+                    "model_outputs": model_outputs,
                     "latency_ms": int((time.perf_counter() - started) * 1000),
                     "notes": "; ".join(problems) or None,
                     "reply": response.reply if response else None,
@@ -683,9 +700,6 @@ async def _run_conversation(
             if problems:
                 failed_turn = index
                 break
-    finally:
-        fallback_logger.removeHandler(recorder)
-        fallback_logger.setLevel(previous_level)
 
     return {
         "passed": failed_turn is None,
@@ -865,6 +879,8 @@ async def run_eval(
                     )
                     if not turn["passed"]:
                         print(f"       {turn['notes']}\n       reply: {turn['reply']!r}")
+                        for output in turn["model_outputs"]:
+                            print(f"       model: {output}")
                 continue
             store = ConversationStore(ttl_minutes=30)
             now = datetime.now(tz=tz)

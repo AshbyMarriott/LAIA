@@ -61,6 +61,11 @@ _POINTER_RE = re.compile(
     re.IGNORECASE,
 )
 _WRAPPING_QUOTES = "\"'“”‘’"
+# Unlike "meeting" or "appointment", these say nothing about the event, even as a title.
+_PLACEHOLDER_WORDS = frozenset(
+    {"a", "an", "the", "my", "new", "something", "thing", "event", "entry", "item", "it", "this",
+     "that", "one"}
+)
 
 
 def is_reference_only(text: str) -> bool:
@@ -78,6 +83,14 @@ def ordinal_reference(message: str) -> int | None:
 def points_at_something(message: str) -> bool:
     """True if the message uses a word like "it" or "that" that needs an antecedent."""
     return _POINTER_RE.search(message) is not None
+
+
+def is_placeholder_title(title: str, message: str) -> bool:
+    """True for a title like "Something", unless the user explicitly quoted it."""
+    if title.strip().lower() in {phrase.lower() for phrase in quoted_phrases(message)}:
+        return False
+    words = re.findall(r"[a-z0-9'’-]+", title.lower())
+    return all(word in _PLACEHOLDER_WORDS for word in words)
 
 
 def clean_title(title: str) -> str:

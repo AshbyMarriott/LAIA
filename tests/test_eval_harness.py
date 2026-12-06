@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -16,6 +17,7 @@ from evals.harness.run import (
     _require_disposable_database,
     _seed,
     _standard_seed_events,
+    _TurnRecorder,
     _validate_utterances,
 )
 from laia.schemas.assistant import ActionResult, ChatResponse, PendingState
@@ -509,3 +511,18 @@ def test_conversation_suite_is_valid() -> None:
 def test_validation_rejects_bad_turns(turn: dict) -> None:
     with pytest.raises(ValueError):
         _validate_utterances([{"id": "c", "turns": [turn]}])
+
+
+def test_turn_recorder_captures_model_output_and_fallbacks() -> None:
+    pipeline_logger = logging.getLogger("laia.orchestrator.pipeline")
+    ollama_logger = logging.getLogger("laia.services.ollama")
+    level = ollama_logger.level
+    with _TurnRecorder() as recorder:
+        ollama_logger.debug("structured schema=%s content=%s", "UpdateEventSlots", '{"query": "Gym"}')
+        pipeline_logger.info("fallback helper=%s use=%s", "ordinal_reference", "recent_events")
+        pipeline_logger.info("classified command=update_event")
+        helpers, outputs = recorder.take()
+        assert recorder.take() == ([], [])
+    assert helpers == ["ordinal_reference"]
+    assert outputs == ['UpdateEventSlots content={"query": "Gym"}']
+    assert ollama_logger.level == level

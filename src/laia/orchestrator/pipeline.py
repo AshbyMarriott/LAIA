@@ -18,6 +18,7 @@ from laia.models.event import Event
 from laia.orchestrator import prompts
 from laia.orchestrator.message_text import (
     clean_title,
+    is_placeholder_title,
     is_reference_only,
     ordinal_reference,
     parse_rename,
@@ -308,6 +309,15 @@ def _locate_query(query: str | None) -> str | None:
     return " ".join(generic) or None
 
 
+def _query_in_message(query: str | None, message: str) -> bool:
+    """True if the user's own message contains the words that identify the event."""
+    search_query = _locate_query(query)
+    if search_query is None:
+        return False
+    words = set(re.findall(r"[a-z0-9'-]+", message.lower()))
+    return all(token in words for token in search_query.split())
+
+
 def _same_text(left: str | None, right: str | None) -> bool:
     return (left or "").strip().casefold() == (right or "").strip().casefold()
 
@@ -429,6 +439,9 @@ _TITLE_QUESTION_HINTS = (
 
 def _fill_missing_title(slots: CreateEventSlots, message: str) -> CreateEventSlots:
     """Recover a null title from the message and drop any question asking for it."""
+    if slots.title and is_placeholder_title(slots.title, message):
+        _log_fallback("is_placeholder_title", "discard_title")
+        slots = slots.model_copy(update={"title": None})
     if slots.title:
         return slots
     title = recover_title(
@@ -888,9 +901,18 @@ class Orchestrator:
         timezone: str | None,
     ) -> _Candidates:
         """Locate the event a request means: named events win, then recent references."""
-        # Ordinals resolve in code against the list the user saw, not the model's E1, E2.
+        # Ordinals resolve in code against the list the user saw. The model miscounts, so its
+        # reference is ignored, and so is a name or date it took from earlier turns.
         if ordinal_reference(message) is not None:
             event_ref = None
+            named = _query_in_message(query, message) or (
+                date_expression is not None and date_expression.lower() in message.lower()
+            )
+            if state.listed_events and not named:
+                if _locate_query(query):
+                    _log_fallback("ordinal_reference", "discard_model_query")
+                found = await self._recent_candidates(state, message)
+                return found or _Candidates(items=[], total=0, targeted=False)
         event = await self._referenced_event(state, event_ref, query, date_expression)
         if event is not None:
             return _Candidates(items=[event], total=1, targeted=True)

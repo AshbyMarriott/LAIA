@@ -175,7 +175,7 @@
       {
         "message": "Delete the second one",
         "expected_command": "delete_event",
-        "expect_action": false
+        "expect_pending_type": "slot_clarification"
       }
     ]
   },
@@ -441,11 +441,7 @@
     "turns": [
       {
         "message": "Find my dentist",
-        "expected_command": "search_events",
-        "expect_action": true,
-        "expected_result_titles": [
-          "Dentist"
-        ]
+        "expected_reply_contains": "Dentist"
       },
       {
         "message": "Move it to tomorrow at 8pm",

@@ -751,3 +751,128 @@ async def test_search_reply_hides_event_ids_but_the_action_keeps_them(
     assert str(event.id) not in response.reply
     assert response.action is not None
     assert response.action.result["items"][0]["id"] == str(event.id)
+
+
+# --- The model's reading of an ordinal doesn't override the list -----------------------
+
+
+async def _list_three(session: AsyncSession) -> dict[str, Event]:
+    return {
+        title: await _add_event(session, title, days_from_now=days)
+        for days, title in enumerate(("Breakfast", "Dentist", "Gym"), start=1)
+    }
+
+
+def _list_all() -> list:
+    return [classify(CommandName.SEARCH_EVENTS), search_slots(start_date_expression="next week")]
+
+
+async def test_ordinal_beats_a_name_the_model_took_from_history(
+    session: AsyncSession, store: ConversationStore
+) -> None:
+    events = await _list_three(session)
+    fake = FakeOllama(
+        [
+            *_list_all(),
+            classify(CommandName.UPDATE_EVENT),
+            update_slots(query="Gym", location="Main St"),
+            update_slots(location="Main St"),
+        ]
+    )
+    orch = _orch(session, store, fake)
+    listed = await orch.handle(message="Show me next week")
+    await orch.handle(
+        message="Set the location of the second one to Main St",
+        conversation_id=listed.conversation_id,
+    )
+    calendar = CalendarService(session)
+    assert (await calendar.get_event(events["Dentist"].id)).location == "Main St"
+    assert (await calendar.get_event(events["Gym"].id)).location is None
+
+
+async def test_event_named_in_the_message_beats_an_ordinal(
+    session: AsyncSession, store: ConversationStore
+) -> None:
+    await _list_three(session)
+    fake = FakeOllama(
+        [*_list_all(), classify(CommandName.DELETE_EVENT), delete_slots(query="Gym")]
+    )
+    orch = _orch(session, store, fake)
+    listed = await orch.handle(message="Show me next week")
+    response = await orch.handle(
+        message="Delete Gym, the second one", conversation_id=listed.conversation_id
+    )
+    assert response.pending is not None
+    assert "Gym" in response.reply
+
+
+async def test_ordinal_past_the_end_of_the_list_asks_despite_a_model_name(
+    session: AsyncSession, store: ConversationStore
+) -> None:
+    await _add_event(session, "Dentist A", days_from_now=1)
+    await _add_event(session, "Dentist B", days_from_now=2)
+    fake = FakeOllama(
+        [
+            *_search("dentist"),
+            classify(CommandName.DELETE_EVENT),
+            delete_slots(query="Dentist B"),
+        ]
+    )
+    orch = _orch(session, store, fake)
+    listed = await orch.handle(message="Find my dentist")
+    response = await orch.handle(
+        message="Delete the third one", conversation_id=listed.conversation_id
+    )
+    assert response.pending is not None
+    assert response.pending.type == "slot_clarification"
+
+
+async def test_ordinal_with_no_list_still_uses_the_model_name(
+    session: AsyncSession, store: ConversationStore
+) -> None:
+    await _add_event(session, "Gym")
+    fake = FakeOllama([classify(CommandName.DELETE_EVENT), delete_slots(query="Gym")])
+    response = await _orch(session, store, fake).handle(message="Delete the first one")
+    assert response.pending is not None
+    assert response.pending.type == "confirmation"
+
+
+# --- Placeholder titles ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("title", ["Something", "Event", "New event"])
+async def test_placeholder_title_from_the_model_asks_for_a_name(
+    session: AsyncSession, store: ConversationStore, title: str
+) -> None:
+    fake = FakeOllama(
+        [
+            classify(CommandName.CREATE_EVENT),
+            create_slots(title=title, date_expression="tomorrow", time_expression="3pm"),
+        ]
+    )
+    response = await _orch(session, store, fake).handle(message="Add something tomorrow at 3pm")
+    assert response.action is None
+    assert response.pending is not None
+    assert response.pending.type == "slot_clarification"
+
+
+@pytest.mark.parametrize(
+    ("message", "title"),
+    [
+        ('Add "Something" tomorrow at 3pm', "Something"),
+        ("Add a meeting tomorrow at 3pm", "Meeting"),
+        ("Book something called Workshop tomorrow at 3pm", "Workshop"),
+    ],
+)
+async def test_real_titles_are_kept(
+    session: AsyncSession, store: ConversationStore, message: str, title: str
+) -> None:
+    fake = FakeOllama(
+        [
+            classify(CommandName.CREATE_EVENT),
+            create_slots(title=title, date_expression="tomorrow", time_expression="3pm"),
+        ]
+    )
+    response = await _orch(session, store, fake).handle(message=message)
+    assert response.action is not None
+    assert title in response.reply
