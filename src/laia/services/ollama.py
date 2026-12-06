@@ -102,7 +102,8 @@ class OllamaClient:
             raise OllamaError(detail)
         if logger.isEnabledFor(logging.DEBUG):
             # Models often pretty-print JSON. One line keeps the whole response greppable.
-            logger.debug("structured schema=%s content=%s", schema.__name__, " ".join(content.split()))
+            one_line = " ".join(content.split())
+            logger.debug("structured schema=%s content=%s", schema.__name__, one_line)
         try:
             return schema.model_validate_json(content)
         except ValidationError as exc:
