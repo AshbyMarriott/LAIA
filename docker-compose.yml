@@ -33,7 +33,7 @@ services:
       CONVERSATION_HISTORY_TTL_MINUTES: ${CONVERSATION_HISTORY_TTL_MINUTES:-720}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     ports:
-      - "127.0.0.1:8000:8000"
+      - "${API_BIND_ADDRESS:-127.0.0.1}:8000:8000"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://127.0.0.1:8000/healthz"]
       interval: 10s
