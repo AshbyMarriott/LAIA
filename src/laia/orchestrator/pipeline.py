@@ -53,6 +53,8 @@ from laia.services.dates import (
     ResolvedInterval,
     apply_relative_shift,
     is_all_day_phrase,
+    is_bare_weekday,
+    names_calendar_date,
     resolve_event_bounds,
     resolve_range,
 )
@@ -140,6 +142,7 @@ def _resolve_update_bounds(
     new_end_time_expression: str | None,
     duration_minutes: int | None,
     default_duration_minutes: int,
+    now: datetime | None = None,
 ) -> ResolvedInterval:
     """Resolve update date/time patches, preserving unchanged start or end bounds."""
     tz = ZoneInfo(tz_name)
@@ -148,9 +151,19 @@ def _resolve_update_bounds(
     has_start_change = bool(new_date_expression or new_time_expression)
     has_end_change = bool(new_end_date_expression or new_end_time_expression)
 
-    # Resolve partial patches relative to the event being edited, not the wall
-    # clock, so "move the end to July 20" stays within the event's own year.
-    anchor = local_start
+    # "Tomorrow" counts from today, but "July 20" stays in the event's own year and
+    # "end on Monday" means the Monday after the event starts.
+    def counts_from_event(expression: str) -> bool:
+        return names_calendar_date(expression) or (
+            not has_start_change and is_bare_weekday(expression)
+        )
+
+    date_expressions = [e for e in (new_date_expression, new_end_date_expression) if e]
+    anchor = (
+        local_start
+        if all(counts_from_event(e) for e in date_expressions)
+        else (now or datetime.now(tz))
+    )
 
     if all_day:
         start_expr = new_date_expression or local_start.date().isoformat()
@@ -327,6 +340,28 @@ def _lookup_query(query: str | None, message: str) -> str | None:
         return None
     _log_fallback("quoted_phrases", "lookup_query")
     return phrases[0]
+
+
+def _same_clock(first: str, second: str) -> bool:
+    """Compare time expressions so "9pm", "9 pm" and "9:00 PM" count as the same."""
+
+    def normalized(text: str) -> str:
+        return "".join(text.lower().split()).replace(":00", "").replace(".", "")
+
+    return normalized(first) == normalized(second)
+
+
+def _drop_echoed_end(slots: UpdateEventSlots) -> UpdateEventSlots:
+    """Treat one time in both start and end as a move. No one asks for a zero-length event."""
+    start_time, end_time = slots.new_time_expression, slots.new_end_time_expression
+    if not (start_time and end_time and _same_clock(start_time, end_time)):
+        return slots
+    if slots.new_end_date_expression not in (None, slots.new_date_expression):
+        return slots
+    _log_fallback("drop_echoed_end", "update_time")
+    return slots.model_copy(
+        update={"new_end_time_expression": None, "new_end_date_expression": None}
+    )
 
 
 def _drop_unchanged(patch: dict[str, Any], event: Event) -> dict[str, Any]:
@@ -1049,6 +1084,7 @@ class Orchestrator:
                 if value is not None and value != [] and value is not False:
                     merged[key] = value
             slots = UpdateEventSlots.model_validate(merged)
+        slots = _drop_echoed_end(slots)
 
         if slots.title:
             cleaned = clean_title(slots.title) or slots.title

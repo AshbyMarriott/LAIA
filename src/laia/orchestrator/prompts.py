@@ -132,6 +132,8 @@ Rules:
   new_end_date_expression and/or new_end_time_expression. Leave new_date_expression and
   new_time_expression null so the start is preserved.
 - To change ONLY the start, set new_date_expression / new_time_expression and leave end fields null.
+- Moving an event changes its start, and the end follows. Use end fields only if the user says
+  when it should end.
 - To reschedule the whole span, set both start and end fields.
 - Use relative_shift_minutes for phrases like "an hour later" (+60) or "30 minutes earlier" (-30).
 - Do not invent fields the user did not request.
@@ -142,6 +144,8 @@ Examples:
 - 'Rename it to "Team lunch"' -> {"title": "Team lunch"}
 - "Add location 123 Main St to my dentist appointment" -> {"query": "dentist", "location": "123 Main St"}
 - "Move my haircut to Friday at 3pm" -> {"query": "haircut", "new_date_expression": "Friday", "new_time_expression": "3pm"}
+- "Move it to 9pm" -> {"new_time_expression": "9pm"}
+- "Make it end at 9pm" -> {"new_end_time_expression": "9pm"}
 """
 
 DELETE_SLOTS_SYSTEM = """Extract delete_event slots: query and optional date_expression to locate the event to delete.

@@ -69,6 +69,25 @@ _TIME_LIKE = re.compile(
 )
 
 
+_CALENDAR_DATE = re.compile(
+    r"\b(?:january|february|march|april|may|june|july|august|september|october|november"
+    r"|december|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\b"
+    r"|\b\d{4}-\d{1,2}-\d{1,2}\b"
+    r"|\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b",
+    re.IGNORECASE,
+)
+
+
+def names_calendar_date(expression: str) -> bool:
+    """True for dates like "July 20" or "12/25", which don't count from today."""
+    return _CALENDAR_DATE.search(expression) is not None
+
+
+def is_bare_weekday(expression: str) -> bool:
+    """True for "Monday" or "on Monday", but not "next Monday"."""
+    return expression.strip().lower().removeprefix("on ").strip() in _WEEKDAYS
+
+
 def is_all_day_phrase(expression: str | None) -> bool:
     """True when a follow-up or time slot clearly means an all-day event."""
     if not expression:
@@ -224,7 +243,7 @@ def resolve_event_bounds(
         else:
             end_day = start_day + timedelta(days=1)
         if end_day <= start_day:
-            raise DateResolutionError("end_at must be greater than start_at")
+            raise DateResolutionError("The end has to be after the start.")
         return ResolvedInterval(start_at=start_day, end_at=end_day, all_day=True, timezone=timezone)
 
     if not date_expression and not time_expression:
@@ -260,7 +279,7 @@ def resolve_event_bounds(
         end_at = start_at + timedelta(minutes=minutes)
 
     if end_at <= start_at:
-        raise DateResolutionError("end_at must be greater than start_at")
+        raise DateResolutionError("The end has to be after the start.")
 
     return ResolvedInterval(start_at=start_at, end_at=end_at, all_day=False, timezone=timezone)
 
