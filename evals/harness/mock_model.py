@@ -76,6 +76,8 @@ _DATE_PATTERNS = [
     r"later today",
     r"today",
     r"tonight",
+    r"next week(?: on)? (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)",
+    r"(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday) next week",
     r"(?:this|next) (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|week|weekend|month)",
     r"(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)",
     r"in (?:one|two|three|four|five|\d+) (?:day|days|week|weeks)",
@@ -180,13 +182,11 @@ _DURATION_FROM_NOW = re.compile(
 
 def _extract_date(message: str) -> str | None:
     text = _ALL_DAY_RE.sub(" ", message)
-    text = re.sub(r"next week on (\w+)", r"next \1", text, flags=re.IGNORECASE)
     text = _DURATION_FROM_NOW.sub(" ", text)  # goes to time_expression instead
     match = _DATE_RE.search(text)
     if not match:
         return None
-    phrase = match.group(0)
-    return "today" if phrase.lower() == "later today" else phrase
+    return match.group(0)
 
 
 def _extract_time(message: str) -> str | None:

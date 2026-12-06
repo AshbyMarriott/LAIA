@@ -101,9 +101,44 @@ async def test_wrong_title_fails(session) -> None:
         "expected_title_contains": "dentist",
     }
     response = _response(action=ActionResult(command="create_event", result={"id": str(event.id)}))
-    ok, notes, _ = await grader.grade(utterance, response)
+    ok, notes, wrong = await grader.grade(utterance, response)
     assert not ok
     assert "title" in notes
+    assert wrong, "a create that wrote the wrong title is a silent wrong write"
+
+
+async def test_create_at_the_wrong_time_is_a_silent_wrong_write(session) -> None:
+    # create_rel_008 on the real model: asked for 8am, created at 9am.
+    start = (_now() + timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0)
+    event = await _make_event(session, title="Yoga", start=start)
+    grader = _Grader(session, now=_now())
+    utterance = {
+        "id": "x",
+        "expected_command": "create_event",
+        "expect_action": True,
+        "expected_title_contains": "yoga",
+        "expected_start": {"days_from_today": 1, "time": "08:00"},
+    }
+    response = _response(action=ActionResult(command="create_event", result={"id": str(event.id)}))
+    ok, notes, wrong = await grader.grade(utterance, response)
+    assert not ok
+    assert "09:00" in notes
+    assert wrong
+
+
+async def test_get_of_the_wrong_event_is_not_a_write(session) -> None:
+    event = await _make_event(session, title="Gym")
+    grader = _Grader(session, now=_now())
+    utterance = {
+        "id": "x",
+        "expected_command": "get_event",
+        "expect_action": True,
+        "expected_title_contains": "dentist",
+    }
+    response = _response(action=ActionResult(command="get_event", result={"id": str(event.id)}))
+    ok, _, wrong = await grader.grade(utterance, response)
+    assert not ok
+    assert not wrong
 
 
 async def test_wrong_relative_date_fails(session) -> None:

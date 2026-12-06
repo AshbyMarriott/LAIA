@@ -436,6 +436,23 @@ _TITLE_QUESTION_HINTS = (
     "event title",
     "title for",
 )
+_TITLE_WORD = re.compile(r"\b(?:title|titled|name|named)\b")
+
+
+def _asks_for_title(question: str | None) -> bool:
+    """True when a clarification question asks only for the event's title.
+
+    Known phrasings always count. Otherwise a question that says "title" or "name"
+    counts unless it also asks about time, so "What should the title of this event
+    be?" counts and "What's the name and start time?" doesn't.
+    """
+    text = (question or "").strip().lower()
+    if any(hint in text for hint in _TITLE_QUESTION_HINTS):
+        return True
+    if _TITLE_WORD.search(text) is None:
+        return False
+    return not any(hint in text for hint in _TIME_QUESTION_HINTS)
+
 
 def _fill_missing_title(slots: CreateEventSlots, message: str) -> CreateEventSlots:
     """Recover a null title from the message and drop any question asking for it."""
@@ -443,6 +460,12 @@ def _fill_missing_title(slots: CreateEventSlots, message: str) -> CreateEventSlo
         _log_fallback("is_placeholder_title", "discard_title")
         slots = slots.model_copy(update={"title": None})
     if slots.title:
+        if slots.needs_clarification and _asks_for_title(slots.clarification_question):
+            # The model gave a title and still asked for one; its own title answers it.
+            _log_fallback("asks_for_title", "drop_title_question")
+            return slots.model_copy(
+                update={"needs_clarification": False, "clarification_question": None}
+            )
         return slots
     title = recover_title(
         message,
@@ -460,8 +483,7 @@ def _fill_missing_title(slots: CreateEventSlots, message: str) -> CreateEventSlo
     if title is None:
         return slots
     update: dict[str, Any] = {"title": title}
-    question = (slots.clarification_question or "").lower()
-    if any(hint in question for hint in _TITLE_QUESTION_HINTS):
+    if _asks_for_title(slots.clarification_question):
         update |= {"needs_clarification": False, "clarification_question": None}
     _log_fallback("recover_title", "create_title")
     return slots.model_copy(update=update)
@@ -487,7 +509,7 @@ def _is_title_clarification(slots: CreateEventSlots) -> bool:
     if slots.title:
         return False
     question = (slots.clarification_question or "").strip().lower()
-    if any(hint in question for hint in _TITLE_QUESTION_HINTS):
+    if _asks_for_title(question):
         return True
     if question and any(hint in question for hint in _TIME_QUESTION_HINTS):
         return False

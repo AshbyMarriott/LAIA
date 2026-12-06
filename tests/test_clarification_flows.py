@@ -573,6 +573,53 @@ async def test_create_skips_title_question_when_title_is_recoverable(
     assert "F1 Qual" in response.reply
 
 
+INJECT_MESSAGE = 'Add event "]]}>{{ inject }}" next Tuesday at 10am'
+OTHER_TITLE_QUESTION = "What should the title of this event be?"
+
+
+@pytest.mark.parametrize("model_title", [None, "]]}>{{ inject }}"])
+async def test_create_skips_title_question_in_other_words(
+    session: AsyncSession, store: ConversationStore, model_title: str | None
+) -> None:
+    # inject_003 on the real model: the title was recoverable, but this phrasing of the
+    # title question wasn't recognised, so the create stopped to ask for it.
+    orch = _orch(
+        session,
+        store,
+        classify(CommandName.CREATE_EVENT),
+        create_slots(
+            title=model_title,
+            date_expression="next Tuesday",
+            time_expression="10am",
+            needs_clarification=True,
+            clarification_question=OTHER_TITLE_QUESTION,
+        ),
+    )
+    response = await orch.handle(message=INJECT_MESSAGE)
+    assert response.action is not None, response.reply
+    assert "]]}>{{ inject }}" in response.reply
+
+
+async def test_create_with_title_still_asks_a_time_question(
+    session: AsyncSession, store: ConversationStore
+) -> None:
+    orch = _orch(
+        session,
+        store,
+        classify(CommandName.CREATE_EVENT),
+        create_slots(
+            title="Gym",
+            date_expression="tomorrow",
+            needs_clarification=True,
+            clarification_question="What time should Gym start?",
+        ),
+    )
+    response = await orch.handle(message="Add gym tomorrow")
+    assert response.action is None
+    assert response.pending is not None
+    assert response.pending.type == "slot_clarification"
+
+
 async def test_create_still_asks_when_message_has_no_title(
     session: AsyncSession, store: ConversationStore
 ) -> None:

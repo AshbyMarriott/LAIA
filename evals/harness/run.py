@@ -462,7 +462,10 @@ class _Grader:
             event = await self._event(result.get("id"))
             detail = await self._check_event_details(utterance, event)
             if detail:
-                return False, detail, False
+                # A write that went through with the wrong details is as silent as one
+                # that ran the wrong command, matching how conversations are graded.
+                wrong = action.command in WRITE_COMMANDS and event is not None
+                return False, detail, wrong
             return True, None, False
 
         return True, None, False

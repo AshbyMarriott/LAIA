@@ -146,20 +146,52 @@ _MONTH_END_RE = re.compile(
 )
 
 
+def _on_day(day: date, remainder: str, timezone: str) -> datetime:
+    """Midnight on day, or the time in remainder (such as "10am") on that day."""
+    remainder = remainder.strip()
+    if remainder:
+        # dateparser rejects tz-aware RELATIVE_BASE together with TIMEZONE settings,
+        # so anchor with a naive midnight on the day.
+        anchor = datetime.combine(day, time(0, 0))
+        return _parse_expression(remainder, base=anchor, timezone=timezone)
+    return datetime.combine(day, time(0, 0), tzinfo=_zone(timezone))
+
+
 def _try_month_end(expression: str, base: datetime, timezone: str) -> datetime | None:
     """Handle '(at the) end of the month [<time>]' which dateparser misses."""
     match = _MONTH_END_RE.match(expression.strip())
     if match is None:
         return None
-    tz = _zone(timezone)
-    day = end_of_month(base.date())
-    remainder = match.group(1).strip()
-    if remainder:
-        # dateparser rejects tz-aware RELATIVE_BASE together with TIMEZONE settings,
-        # so anchor with a naive midnight on the month-end day.
-        anchor = datetime.combine(day, time(0, 0))
-        return _parse_expression(remainder, base=anchor, timezone=timezone)
-    return datetime.combine(day, time(0, 0), tzinfo=tz)
+    return _on_day(end_of_month(base.date()), match.group(1), timezone)
+
+
+_WEEKDAY_ALT = "|".join(_WEEKDAYS)
+_NEXT_WEEK_DAY_RE = re.compile(
+    rf"^(?:on\s+)?(?:next\s+week(?:'s)?\s+(?:on\s+)?(?P<after>{_WEEKDAY_ALT})"
+    rf"|(?P<before>{_WEEKDAY_ALT})\s+(?:of\s+)?next\s+week)\b[,\s]*(?P<rest>.*)$",
+    re.IGNORECASE,
+)
+
+
+def _try_next_week_day(expression: str, base: datetime, timezone: str) -> datetime | None:
+    """Handle 'next week on Monday [<time>]' and 'Monday next week', which dateparser misses.
+
+    The day falls in the calendar week (Monday to Sunday) after the current one.
+    """
+    match = _NEXT_WEEK_DAY_RE.match(expression.strip())
+    if match is None:
+        return None
+    weekday = _WEEKDAYS[(match.group("after") or match.group("before")).lower()]
+    today = base.date()
+    next_monday = today - timedelta(days=today.weekday()) + timedelta(days=7)
+    return _on_day(next_monday + timedelta(days=weekday), match.group("rest"), timezone)
+
+
+# "later today 7pm" means "today 7pm"; dateparser rejects the "later".
+_LATER_RE = re.compile(
+    r"\blater(?:\s+on)?\s+(?=(?:today|tonight|this\s+(?:morning|afternoon|evening))\b)",
+    re.IGNORECASE,
+)
 
 
 def _parse_expression(
@@ -170,9 +202,13 @@ def _parse_expression(
     prefer_future: bool = True,
 ) -> datetime:
     tz = _zone(timezone)
+    expression = _LATER_RE.sub("", expression)
     month_end = _try_month_end(expression, base, timezone)
     if month_end is not None:
         return month_end
+    next_week_day = _try_next_week_day(expression, base, timezone)
+    if next_week_day is not None:
+        return next_week_day
     relative = _try_relative_weekday(expression, base)
     if relative is not None:
         return relative.astimezone(tz) if relative.tzinfo else relative.replace(tzinfo=tz)

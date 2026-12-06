@@ -170,7 +170,8 @@ Grading is strict:
 - `none` / `unclear` / `multi_intent` must produce neither an action nor a
   pending calendar workflow.
 - Any executed write the utterance did not call for (including a delete after
-  the user answers "no") is counted as a `silent_wrong_write`.
+  the user answers "no") is counted as a `silent_wrong_write`. So is a create or
+  update of the expected command that wrote the wrong title, all-day flag or start.
 
 In a conversation, each turn can use the same fields, and also declares its
 database changes under `writes` (`create`, `update`, `delete`). The turn's database

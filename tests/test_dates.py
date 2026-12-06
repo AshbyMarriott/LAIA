@@ -281,3 +281,82 @@ def test_time_only_expression_with_aware_now() -> None:
         now=NOW,
     )
     assert bounds.start_at.isoformat().startswith("2026-07-09T14:00:00")
+
+
+# Saturday evening, when the first real full-suite run found these phrasings unparsed.
+SATURDAY_EVENING = datetime(2026, 12, 5, 20, 12, tzinfo=ZoneInfo(TZ))
+
+
+@pytest.mark.parametrize(
+    ("date_expression", "time_expression", "expected"),
+    [
+        ("next week on Monday", "11am", "2026-12-07T11:00:00"),
+        ("next week Monday", "11am", "2026-12-07T11:00:00"),
+        ("next week's Tuesday", "10am", "2026-12-08T10:00:00"),
+        ("Monday next week", "11am", "2026-12-07T11:00:00"),
+        ("on Friday of next week", "9:30am", "2026-12-11T09:30:00"),
+        ("Saturday next week", "noon", "2026-12-12T12:00:00"),
+        ("next week on Monday at 11am", None, "2026-12-07T11:00:00"),
+    ],
+)
+def test_weekday_of_next_week(
+    date_expression: str, time_expression: str | None, expected: str
+) -> None:
+    bounds = resolve_event_bounds(
+        date_expression=date_expression if time_expression else None,
+        time_expression=time_expression or date_expression,
+        timezone=TZ,
+        now=SATURDAY_EVENING,
+    )
+    assert bounds.start_at.isoformat().startswith(expected)
+
+
+def test_weekday_of_next_week_skips_the_current_week() -> None:
+    monday = datetime(2026, 12, 7, 9, 0, tzinfo=ZoneInfo(TZ))
+    bounds = resolve_event_bounds(
+        date_expression="next week on Wednesday", time_expression="2pm", timezone=TZ, now=monday
+    )
+    assert bounds.start_at.isoformat().startswith("2026-12-16T14:00:00")
+
+
+def test_weekday_of_next_week_all_day_and_search() -> None:
+    bounds = resolve_event_bounds(
+        date_expression="Monday next week", all_day=True, timezone=TZ, now=SATURDAY_EVENING
+    )
+    assert bounds.start_at.date().isoformat() == "2026-12-07"
+    start, end = resolve_range(
+        start_date_expression="next week on Monday",
+        end_date_expression="next week on Monday",
+        timezone=TZ,
+        now=SATURDAY_EVENING,
+    )
+    assert start is not None and end is not None
+    assert start.date().isoformat() == end.date().isoformat() == "2026-12-07"
+
+
+@pytest.mark.parametrize(
+    ("date_expression", "time_expression", "expected"),
+    [
+        ("later today", "7pm", "2026-12-05T19:00:00"),
+        ("later today", "19:00", "2026-12-05T19:00:00"),
+        ("Later on today", "9pm", "2026-12-05T21:00:00"),
+        ("later tonight", "10pm", "2026-12-05T22:00:00"),
+        ("later this evening", "9pm", "2026-12-05T21:00:00"),
+    ],
+)
+def test_later_today(date_expression: str, time_expression: str, expected: str) -> None:
+    bounds = resolve_event_bounds(
+        date_expression=date_expression,
+        time_expression=time_expression,
+        timezone=TZ,
+        now=SATURDAY_EVENING,
+    )
+    assert bounds.start_at.isoformat().startswith(expected)
+
+
+def test_next_week_alone_is_unchanged() -> None:
+    # Only "next week" plus a weekday is a single day; the bare phrase keeps dateparser's reading.
+    bounds = resolve_event_bounds(
+        date_expression="next week", time_expression="11am", timezone=TZ, now=SATURDAY_EVENING
+    )
+    assert bounds.start_at.isoformat().startswith("2026-12-12T11:00:00")
