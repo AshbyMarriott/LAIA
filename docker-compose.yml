@@ -30,6 +30,7 @@ services:
       OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:7b}
       LAIA_TIMEZONE: ${LAIA_TIMEZONE:-America/Chicago}
       CONVERSATION_TTL_MINUTES: ${CONVERSATION_TTL_MINUTES:-15}
+      CONVERSATION_HISTORY_TTL_MINUTES: ${CONVERSATION_HISTORY_TTL_MINUTES:-720}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     ports:
       - "127.0.0.1:8000:8000"
@@ -60,6 +61,29 @@ services:
       timeout: 10s
       retries: 10
       start_period: 20s
+
+  # Runs evals on the host: docker compose run --rm --build evals
+  # It only starts when asked for, and its database is separate because evals drop every table.
+  evals:
+    profiles: ["evals"]
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+    entrypoint: ["python", "-m", "evals.harness.run"]
+    command: ["--utterances", "evals/utterances/conversations.json"]
+    environment:
+      LAIA_API_KEY: ${LAIA_API_KEY:-dev-api-key-change-me}
+      DATABASE_URL: postgresql+asyncpg://laia:laia@postgres:5432/laia_evals
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:7b}
+      LAIA_TIMEZONE: ${LAIA_TIMEZONE:-America/Chicago}
+    volumes:
+      - ./evals:/app/evals
 
 volumes:
   postgres_data:

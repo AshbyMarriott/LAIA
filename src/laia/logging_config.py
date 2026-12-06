@@ -31,6 +31,8 @@ def setup_logging() -> None:
     handler.addFilter(RequestIdFilter())
     root.addHandler(handler)
     root.setLevel(settings.log_level.upper())
+    # httpcore logs about ten connection lines per request at DEBUG, drowning out LAIA's own.
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 
 def new_request_id() -> str:

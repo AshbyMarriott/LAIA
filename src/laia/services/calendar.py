@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, time, timedelta
+from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Select, and_, func, or_, select
+from sqlalchemy import Select, and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from laia.models.event import Event
@@ -58,6 +59,7 @@ class CalendarService:
         end: datetime | None = None,
         limit: int = 50,
         offset: int = 0,
+        upcoming_first_at: datetime | None = None,
     ) -> tuple[list[Event], int]:
         filters = []
         if query:
@@ -79,8 +81,19 @@ class CalendarService:
 
         where = and_(*filters) if filters else None
         count_stmt: Select[tuple[int]] = select(func.count()).select_from(Event)
+        ordering: tuple[Any, ...]
+        if upcoming_first_at is None:
+            ordering = (Event.start_at.asc(),)
+        else:
+            # Soonest upcoming events first, then past events from most recent back.
+            is_upcoming = Event.end_at >= upcoming_first_at
+            ordering = (
+                case((is_upcoming, 0), else_=1).asc(),
+                case((is_upcoming, Event.start_at)).asc(),
+                Event.start_at.desc(),
+            )
         list_stmt: Select[tuple[Event]] = (
-            select(Event).order_by(Event.start_at.asc()).limit(limit).offset(offset)
+            select(Event).order_by(*ordering).limit(limit).offset(offset)
         )
         if where is not None:
             count_stmt = count_stmt.where(where)

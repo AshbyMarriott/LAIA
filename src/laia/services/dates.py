@@ -69,6 +69,55 @@ _TIME_LIKE = re.compile(
 )
 
 
+_CALENDAR_DATE = re.compile(
+    r"\b(?:january|february|march|april|may|june|july|august|september|october|november"
+    r"|december|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\b"
+    r"|\b\d{4}-\d{1,2}-\d{1,2}\b"
+    r"|\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b",
+    re.IGNORECASE,
+)
+
+
+def names_calendar_date(expression: str) -> bool:
+    """True for dates like "July 20" or "12/25", which don't count from today."""
+    return _CALENDAR_DATE.search(expression) is not None
+
+
+def is_bare_weekday(expression: str) -> bool:
+    """True for "Monday" or "on Monday", but not "next Monday"."""
+    return expression.strip().lower().removeprefix("on ").strip() in _WEEKDAYS
+
+
+_DAY_PART = re.compile(r"\b(morning|afternoon|evening|tonight|night)\b", re.IGNORECASE)
+_CLOCK_HINT = re.compile(r"\d|\bnoon\b|\bmidnight\b|\bnow\b", re.IGNORECASE)
+_DAY_PART_WORDS = {
+    "morning": "in the morning",
+    "afternoon": "in the afternoon",
+    "evening": "in the evening",
+    "tonight": "tonight",
+    "night": "at night",
+}
+
+
+def vague_day_part(time_expression: str | None) -> str | None:
+    """The part of the day a time names without a clock time, such as "morning".
+
+    "morning" or "this evening" return it; "8am", "tomorrow morning at 8" and
+    "in two hours" return None.
+    """
+    if not time_expression or _CLOCK_HINT.search(time_expression):
+        return None
+    match = _DAY_PART.search(time_expression)
+    return match.group(1).lower() if match else None
+
+
+def _require_clock_time(time_expression: str | None) -> None:
+    part = vague_day_part(time_expression)
+    if part is not None:
+        # dateparser would pick a time such as 9:00 for "morning"; ask instead of guessing.
+        raise DateResolutionError(f"What time {_DAY_PART_WORDS[part]}? Give a time like 9am.")
+
+
 def is_all_day_phrase(expression: str | None) -> bool:
     """True when a follow-up or time slot clearly means an all-day event."""
     if not expression:
@@ -127,20 +176,52 @@ _MONTH_END_RE = re.compile(
 )
 
 
+def _on_day(day: date, remainder: str, timezone: str) -> datetime:
+    """Midnight on day, or the time in remainder (such as "10am") on that day."""
+    remainder = remainder.strip()
+    if remainder:
+        # dateparser rejects tz-aware RELATIVE_BASE together with TIMEZONE settings,
+        # so anchor with a naive midnight on the day.
+        anchor = datetime.combine(day, time(0, 0))
+        return _parse_expression(remainder, base=anchor, timezone=timezone)
+    return datetime.combine(day, time(0, 0), tzinfo=_zone(timezone))
+
+
 def _try_month_end(expression: str, base: datetime, timezone: str) -> datetime | None:
     """Handle '(at the) end of the month [<time>]' which dateparser misses."""
     match = _MONTH_END_RE.match(expression.strip())
     if match is None:
         return None
-    tz = _zone(timezone)
-    day = end_of_month(base.date())
-    remainder = match.group(1).strip()
-    if remainder:
-        # dateparser rejects tz-aware RELATIVE_BASE together with TIMEZONE settings,
-        # so anchor with a naive midnight on the month-end day.
-        anchor = datetime.combine(day, time(0, 0))
-        return _parse_expression(remainder, base=anchor, timezone=timezone)
-    return datetime.combine(day, time(0, 0), tzinfo=tz)
+    return _on_day(end_of_month(base.date()), match.group(1), timezone)
+
+
+_WEEKDAY_ALT = "|".join(_WEEKDAYS)
+_NEXT_WEEK_DAY_RE = re.compile(
+    rf"^(?:on\s+)?(?:next\s+week(?:'s)?\s+(?:on\s+)?(?P<after>{_WEEKDAY_ALT})"
+    rf"|(?P<before>{_WEEKDAY_ALT})\s+(?:of\s+)?next\s+week)\b[,\s]*(?P<rest>.*)$",
+    re.IGNORECASE,
+)
+
+
+def _try_next_week_day(expression: str, base: datetime, timezone: str) -> datetime | None:
+    """Handle 'next week on Monday [<time>]' and 'Monday next week', which dateparser misses.
+
+    The day falls in the calendar week (Monday to Sunday) after the current one.
+    """
+    match = _NEXT_WEEK_DAY_RE.match(expression.strip())
+    if match is None:
+        return None
+    weekday = _WEEKDAYS[(match.group("after") or match.group("before")).lower()]
+    today = base.date()
+    next_monday = today - timedelta(days=today.weekday()) + timedelta(days=7)
+    return _on_day(next_monday + timedelta(days=weekday), match.group("rest"), timezone)
+
+
+# "later today 7pm" means "today 7pm"; dateparser rejects the "later".
+_LATER_RE = re.compile(
+    r"\blater(?:\s+on)?\s+(?=(?:today|tonight|this\s+(?:morning|afternoon|evening))\b)",
+    re.IGNORECASE,
+)
 
 
 def _parse_expression(
@@ -151,9 +232,13 @@ def _parse_expression(
     prefer_future: bool = True,
 ) -> datetime:
     tz = _zone(timezone)
+    expression = _LATER_RE.sub("", expression)
     month_end = _try_month_end(expression, base, timezone)
     if month_end is not None:
         return month_end
+    next_week_day = _try_next_week_day(expression, base, timezone)
+    if next_week_day is not None:
+        return next_week_day
     relative = _try_relative_weekday(expression, base)
     if relative is not None:
         return relative.astimezone(tz) if relative.tzinfo else relative.replace(tzinfo=tz)
@@ -224,11 +309,13 @@ def resolve_event_bounds(
         else:
             end_day = start_day + timedelta(days=1)
         if end_day <= start_day:
-            raise DateResolutionError("end_at must be greater than start_at")
+            raise DateResolutionError("The end has to be after the start.")
         return ResolvedInterval(start_at=start_day, end_at=end_day, all_day=True, timezone=timezone)
 
     if not date_expression and not time_expression:
         raise DateResolutionError("A date or time expression is required")
+    _require_clock_time(time_expression)
+    _require_clock_time(end_time_expression)
 
     if date_expression and time_expression:
         combined = f"{date_expression} {time_expression}"
@@ -260,7 +347,7 @@ def resolve_event_bounds(
         end_at = start_at + timedelta(minutes=minutes)
 
     if end_at <= start_at:
-        raise DateResolutionError("end_at must be greater than start_at")
+        raise DateResolutionError("The end has to be after the start.")
 
     return ResolvedInterval(start_at=start_at, end_at=end_at, all_day=False, timezone=timezone)
 

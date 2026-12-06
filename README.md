@@ -93,7 +93,7 @@ curl -s -X POST http://127.0.0.1:8000/api/assistant/chat \
   -d '{"message": "Create a dentist appointment next Tuesday at 2pm"}'
 ```
 
-Conversation state supports clarification, disambiguation, and delete confirmation via `conversation_id`.
+Conversation state supports clarification, disambiguation, and delete confirmation via `conversation_id`. It also keeps recent history and the events just discussed, so follow-ups like "rename it" work. This state lives in memory, so restarting the API clears it.
 
 ### Optional CLI
 
@@ -122,17 +122,34 @@ Utterance sets:
 
 - `evals/utterances/phase3_create_search.json` (≥50 create/search)
 - `evals/utterances/full_suite.json` (≥100 across all commands)
+- `evals/utterances/conversations.json` (multi-turn conversations)
+
+The harness drops every table in its target database, so it refuses any database
+whose name doesn't contain `test` or `eval`.
 
 ```bash
 PYTHONPATH=src python -m evals.harness.run --dry-run
-PYTHONPATH=src python -m evals.harness.run \
-  --utterances evals/utterances/full_suite.json \
-  --model qwen2.5:7b
 
 # Harness smoke run without a live Ollama (deterministic heuristics, not accuracy):
 PYTHONPATH=src python -m evals.harness.run \
-  --utterances evals/utterances/full_suite.json --mock
+  --utterances evals/utterances/full_suite.json --mock \
+  --database-url postgresql+asyncpg://laia:laia@localhost:5432/laia_test
 ```
+
+To measure a real model, run the `evals` Compose service on the GPU host. It uses
+its own `laia_evals` database, so create that once:
+
+```bash
+docker compose exec postgres createdb -U laia laia_evals
+
+# Conversations (the default)
+docker compose run --rm --build evals
+
+# Any other suite
+docker compose run --rm evals --utterances evals/utterances/full_suite.json
+```
+
+Results land in `evals/results/` on the host.
 
 Each utterance runs against a freshly reset database. Utterances that reference
 existing events declare a `seed` fixture (`standard`, `two_dentists`,
@@ -153,7 +170,15 @@ Grading is strict:
 - `none` / `unclear` / `multi_intent` must produce neither an action nor a
   pending calendar workflow.
 - Any executed write the utterance did not call for (including a delete after
-  the user answers "no") is counted as a `silent_wrong_write`.
+  the user answers "no") is counted as a `silent_wrong_write`. So is a create or
+  update of the expected command that wrote the wrong title, all-day flag or start.
+
+In a conversation, each turn can use the same fields, and also declares its
+database changes under `writes` (`create`, `update`, `delete`). The turn's database
+changes must match them exactly: touching another event, writing the wrong values,
+or changing an undeclared field is a `silent_wrong_write`. A conversation stops at
+its first failed turn. Each turn, and each full-suite utterance, records which
+`message_text.py` fallbacks fired and what the model returned.
 
 See [`evals/MODEL_BAKEOFF.md`](evals/MODEL_BAKEOFF.md) for model comparison steps.
 
@@ -169,7 +194,8 @@ the accompanying `*.summary.json`.
 | `OLLAMA_BASE_URL` | Usually `http://ollama:11434` in Compose |
 | `OLLAMA_MODEL` | Selected model after bakeoff |
 | `LAIA_TIMEZONE` | Default IANA timezone |
-| `CONVERSATION_TTL_MINUTES` | Pending state TTL (default 15) |
+| `CONVERSATION_TTL_MINUTES` | Pending clarification/confirmation TTL (default 15) |
+| `CONVERSATION_HISTORY_TTL_MINUTES` | Idle conversation history TTL (default 720) |
 | `LOG_LEVEL` | Default `INFO` |
 
 ## Project layout

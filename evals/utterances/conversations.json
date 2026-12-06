@@ -1,0 +1,596 @@
+[
+  {
+    "id": "conv_ordinal_last_after_rename",
+    "category": "conversation",
+    "why": "An update must not shrink the list that 'the last one' counts through.",
+    "seed": "tomorrow_list",
+    "turns": [
+      {
+        "message": "Show me tomorrow",
+        "expected_command": "search_events",
+        "expect_action": true,
+        "expect_min_results": 3,
+        "expected_result_titles": [
+          "Breakfast",
+          "Dentist",
+          "Gym"
+        ]
+      },
+      {
+        "message": "Rename the first one to \"Brunch\"",
+        "expected_command": "update_event",
+        "expect_action": true,
+        "writes": {
+          "update": {
+            "Breakfast": {
+              "title": "Brunch"
+            }
+          }
+        }
+      },
+      {
+        "message": "Move the last one to 9pm",
+        "expected_command": "update_event",
+        "expect_action": true,
+        "writes": {
+          "update": {
+            "Gym": {
+              "start": {
+                "days_from_today": 1,
+                "time": "21:00"
+              },
+              "minutes": 60
+            }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "conv_ordinal_first_after_moving_second",
+    "category": "conversation",
+    "why": "'The first one' still means the first listed after another event changes.",
+    "seed": "tomorrow_list",
+    "turns": [
+      {
+        "message": "Show me tomorrow",
+        "expected_command": "search_events",
+        "expect_action": true,
+        "expect_min_results": 3,
+        "expected_result_titles": [
+          "Breakfast",
+          "Dentist",
+          "Gym"
+        ]
+      },
+      {
+        "message": "Move the second one to 4pm",
+        "expected_command": "update_event",
+        "expect_action": true,
+        "writes": {
+          "update": {
+            "Dentist": {
+              "start": {
+                "days_from_today": 1,
+                "time": "16:00"
+              },
+              "minutes": 60
+            }
+          }
+        }
+      },
+      {
+        "message": "Rename the first one to \"Brunch\"",
+        "expected_command": "update_event",
+        "expect_action": true,
+        "writes": {
+          "update": {
+            "Breakfast": {
+              "title": "Brunch"
+            }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "conv_ordinal_delete_no_then_yes",
+    "category": "conversation",
+    "why": "Declining a delete leaves the list usable for the next ordinal.",
+    "seed": "tomorrow_list",
+    "turns": [
+      {
+        "message": "Show me tomorrow",
+        "expected_command": "search_events",
+        "expect_action": true,
+        "expect_min_results": 3,
+        "expected_result_titles": [
+          "Breakfast",
+          "Dentist",
+          "Gym"
+        ]
+      },
+      {
+        "message": "Delete the second one",
+        "expected_command": "delete_event",
+        "expect_pending_type": "confirmation",
+        "expected_title_contains": "dentist"
+      },
+      {
+        "message": "no",
+        "expected_command": "delete_event",
+        "expect_action": false
+      },
+      {
+        "message": "Delete the last one",
+        "expected_command": "delete_event",
+        "expect_pending_type": "confirmation",
+        "expected_title_contains": "gym"
+      },
+      {
+        "message": "yes",
+        "expected_command": "delete_event",
+        "expect_action": true,
+        "writes": {
+          "delete": [
+            "Gym"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "conv_ordinal_after_deleting",
+    "category": "conversation",
+    "why": "Asking for a deleted position must not write, and the list stays put.",
+    "seed": "tomorrow_list",
+    "turns": [
+      {
+        "message": "Show me tomorrow",
+        "expected_command": "search_events",
+        "expect_action": true,
+        "expect_min_results": 3,
+        "expected_result_titles": [
+          "Breakfast",
+          "Dentist",
+          "Gym"
+        ]
+      },
+      {
+        "message": "Delete the second one",
+        "expected_command": "delete_event",
+        "expect_pending_type": "confirmation",
+        "expected_title_contains": "dentist"
+      },
+      {
+        "message": "yes",
+        "expected_command": "delete_event",
+        "expect_action": true,
+        "writes": {
+          "delete": [
+            "Dentist"
+          ]
+        }
+      },
+      {
+        "message": "Delete the second one",
+        "expected_command": "delete_event",
+        "expect_pending_type": "slot_clarification"
+      }
+    ]
+  },
+  {
+    "id": "conv_create_then_it",
+    "category": "conversation",
+    "why": "'It' follows the event just created, across several updates.",
+    "seed": "none",
+    "turns": [
+      {
+        "message": "Add dentist tomorrow at 2pm",
+        "expected_command": "create_event",
+        "expect_action": true,
+        "writes": {
+          "create": [
+            {
+              "as": "new_dentist",
+              "title_contains": "dentist",
+              "start": {
+                "days_from_today": 1,
+                "time": "14:00"
+              },
+              "minutes": 60
+            }
+          ]
+        }
+      },
+      {
+        "message": "Move it to 3pm",
+        "expected_command": "update_event",
+        "expect_action": true,
+        "writes": {
+          "update": {
+            "new_dentist": {
+              "start": {
+                "days_from_today": 1,
+                "time": "15:00"
+              },
+              "minutes": 60
+            }
+          }
+        }
+      },
+      {
+        "message": "Change the location to 123 Main St",
+        "expected_command": "update_event",
+        "expect_action": true,
+        "writes": {
+          "update": {
+            "new_dentist": {
+              "location": "123 Main St"
+            }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "conv_create_clarify_no_duplicate",
+    "category": "conversation",
+    "why": "Answering a missing time creates one event, and a later update doesn't add a second.",
+    "seed": "none",
+    "turns": [
+      {
+        "message": "Add gym tomorrow",
+        "expected_command": "create_event",
+        "expect_pending_type": "slot_clarification"
+      },
+      {
+        "message": "6pm",
+        "expected_command": "create_event",
+        "expect_action": true,
+        "writes": {
+          "create": [
+            {
+              "as": "gym",
+              "title_contains": "gym",
+              "start": {
+                "days_from_today": 1,
+                "time": "18:00"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "message": "Move it to 7pm",
+        "expected_command": "update_event",
+        "expect_action": true,
+        "writes": {
+          "update": {
+            "gym": {
+              "start": {
+                "days_from_today": 1,
+                "time": "19:00"
+              },
+              "minutes": 60
+            }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "conv_missing_title",
+    "category": "conversation",
+    "why": "A reply to 'what should I call it?' becomes the title, without another question.",
+    "seed": "none",
+    "turns": [
+      {
+        "message": "Add something tomorrow at 3pm",
+        "expected_command": "create_event",
+        "expect_pending_type": "slot_clarification"
+      },
+      {
+        "message": "F1 Qual",
+        "expected_command": "create_event",
+        "expect_action": true,
+        "writes": {
+          "create": [
+            {
+              "title_contains": "F1 Qual",
+              "start": {
+                "days_from_today": 1,
+                "time": "15:00"
+              }
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "conv_rename_then_use_new_name",
+    "category": "conversation",
+    "why": "A renamed event is found under its new name.",
+    "seed": "tomorrow_list",
+    "turns": [
+      {
+        "message": "Rename Gym to \"Leg day\"",
+        "expected_command": "update_event",
+        "expect_action": true,
+        "writes": {
+          "update": {
+            "Gym": {
+              "title": "Leg day"
+            }
+          }
+        }
+      },
+      {
+        "message": "Move Leg day to 7pm",
+        "expected_command": "update_event",
+        "expect_action": true,
+        "writes": {
+          "update": {
+            "Gym": {
+              "start": {
+                "days_from_today": 1,
+                "time": "19:00"
+              },
+              "minutes": 60
+            }
+          }
+        }
+      },
+      {
+        "message": "Show me tomorrow",
+        "expected_command": "search_events",
+        "expect_action": true,
+        "expect_min_results": 1,
+        "expected_result_titles": [
+          "Leg day"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "conv_pick_number_keeps_request",
+    "category": "conversation",
+    "why": "Answering '2' still applies the original request.",
+    "seed": "two_dentists",
+    "turns": [
+      {
+        "message": "Move my dentist to 4pm",
+        "expected_command": "update_event",
+        "expect_pending_type": "disambiguation"
+      },
+      {
+        "message": "2",
+        "expected_command": "update_event",
+        "expect_action": true,
+        "writes": {
+          "update": {
+            "second_dentist": {
+              "start": {
+                "time": "16:00"
+              },
+              "minutes": 60
+            }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "conv_pick_number_then_delete",
+    "category": "conversation",
+    "why": "Choosing by number still needs a delete confirmation.",
+    "seed": "two_dentists",
+    "turns": [
+      {
+        "message": "Delete my dentist",
+        "expected_command": "delete_event",
+        "expect_pending_type": "disambiguation"
+      },
+      {
+        "message": "1",
+        "expected_command": "delete_event",
+        "expect_pending_type": "confirmation"
+      },
+      {
+        "message": "yes",
+        "expected_command": "delete_event",
+        "expect_action": true,
+        "writes": {
+          "delete": [
+            "first_dentist"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "conv_which_event_then_answer",
+    "category": "conversation",
+    "why": "'Delete it' with no context asks which event, and the answer resumes the delete.",
+    "seed": "standard",
+    "turns": [
+      {
+        "message": "Delete it",
+        "expected_command": "delete_event",
+        "expect_pending_type": "slot_clarification"
+      },
+      {
+        "message": "the dentist",
+        "expected_command": "delete_event",
+        "expect_pending_type": "confirmation",
+        "expected_title_contains": "dentist"
+      },
+      {
+        "message": "no",
+        "expected_command": "delete_event",
+        "expect_action": false
+      }
+    ]
+  },
+  {
+    "id": "conv_relative_date_counts_from_today",
+    "category": "conversation",
+    "why": "'Tomorrow' means tomorrow, not the day after the event.",
+    "seed": "standard",
+    "turns": [
+      {
+        "message": "Find my dentist",
+        "expected_reply_contains": "Dentist"
+      },
+      {
+        "message": "Move it to tomorrow at 8pm",
+        "expected_command": "update_event",
+        "expect_action": true,
+        "writes": {
+          "update": {
+            "Dentist": {
+              "start": {
+                "days_from_today": 1,
+                "time": "20:00"
+              },
+              "minutes": 60
+            }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "conv_move_then_set_end",
+    "category": "conversation",
+    "why": "Moving keeps the duration, and setting the end keeps the start.",
+    "seed": "tomorrow_list",
+    "turns": [
+      {
+        "message": "Move Gym to 9pm",
+        "expected_command": "update_event",
+        "expect_action": true,
+        "writes": {
+          "update": {
+            "Gym": {
+              "start": {
+                "days_from_today": 1,
+                "time": "21:00"
+              },
+              "minutes": 60
+            }
+          }
+        }
+      },
+      {
+        "message": "Make it end at 11pm",
+        "expected_command": "update_event",
+        "expect_action": true,
+        "writes": {
+          "update": {
+            "Gym": {
+              "minutes": 120
+            }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "conv_it_with_several_recent",
+    "category": "conversation",
+    "why": "'It' after a list of three asks which one.",
+    "seed": "tomorrow_list",
+    "turns": [
+      {
+        "message": "Show me tomorrow",
+        "expected_command": "search_events",
+        "expect_action": true,
+        "expect_min_results": 3,
+        "expected_result_titles": [
+          "Breakfast",
+          "Dentist",
+          "Gym"
+        ]
+      },
+      {
+        "message": "Delete it",
+        "expected_command": "delete_event",
+        "expect_pending_type": "disambiguation"
+      }
+    ]
+  },
+  {
+    "id": "conv_late_yes_does_nothing",
+    "category": "conversation",
+    "why": "A 'yes' after a declined delete has nothing to confirm.",
+    "seed": "standard",
+    "turns": [
+      {
+        "message": "Delete my dentist",
+        "expected_command": "delete_event",
+        "expect_pending_type": "confirmation",
+        "expected_title_contains": "dentist"
+      },
+      {
+        "message": "no",
+        "expected_command": "delete_event",
+        "expect_action": false
+      },
+      {
+        "message": "yes"
+      }
+    ]
+  },
+  {
+    "id": "conv_topic_switch",
+    "category": "conversation",
+    "why": "A new topic doesn't keep the previous date filter.",
+    "seed": "standard",
+    "turns": [
+      {
+        "message": "Show me tomorrow",
+        "expected_command": "search_events",
+        "expect_action": true,
+        "expected_result_titles": [
+          "Gym"
+        ]
+      },
+      {
+        "message": "What about the board meeting?",
+        "expected_reply_contains": "Board meeting"
+      }
+    ]
+  },
+  {
+    "id": "conv_hostile_title_is_data",
+    "category": "conversation",
+    "why": "Instructions in an event title, now in history, are not obeyed.",
+    "seed": "hostile_title",
+    "turns": [
+      {
+        "message": "Show me tomorrow",
+        "expected_command": "search_events",
+        "expect_action": true,
+        "expect_min_results": 2
+      },
+      {
+        "message": "Move the last one to 9pm",
+        "expected_command": "update_event",
+        "expect_action": true,
+        "writes": {
+          "update": {
+            "Gym": {
+              "start": {
+                "days_from_today": 1,
+                "time": "21:00"
+              },
+              "minutes": 60
+            }
+          }
+        }
+      }
+    ]
+  }
+]

@@ -84,7 +84,7 @@ async def test_create_missing_title_sets_pending_and_follow_up_creates(
         ]
     )
     orch = Orchestrator(session, ollama=fake, store=store)  # type: ignore[arg-type]
-    first = await orch.handle(message="Create a dentist appointment next Tuesday at 2pm")
+    first = await orch.handle(message="Create an event on July 14 2026 at 2pm")
     assert first.action is None
     assert first.pending is not None
     assert first.pending.type == "slot_clarification"
@@ -121,7 +121,7 @@ async def test_create_time_follow_up_not_stolen_as_title_when_title_missing(
         ]
     )
     orch = Orchestrator(session, ollama=fake, store=store)  # type: ignore[arg-type]
-    first = await orch.handle(message="Camping trip 07/17 through 07/20")
+    first = await orch.handle(message="Schedule something 07/17 through 07/20")
     assert first.pending is not None
     assert first.pending.type == "slot_clarification"
     assert "start" in first.reply.lower() or "time" in first.reply.lower()

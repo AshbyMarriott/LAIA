@@ -55,13 +55,13 @@ _CREATE_VERBS = re.compile(
     r"\b(create|schedule|add|book|put|mark|remind)\b", re.IGNORECASE
 )
 _SEARCH_HINTS = re.compile(
-    r"\b(find|search|list)\b|show (?:my calendar|events|all events)|"
-    r"what(?:'s| is)? (?:on|do i have)|what events",
+    r"\b(find|search|list)\b|show (?:me |my calendar|events|all events)|"
+    r"what(?:'s| is)? (?:on|do i have)|what events|what about",
     re.IGNORECASE,
 )
 _GET_HINTS = re.compile(
     r"\bdetails?\b|tell me about|\bopen\b|what is the location|what's the time|"
-    r"get (?:my|the|event)|show the |show (?:my )?(?!calendar|events|all events)"
+    r"get (?:my|the|event)|show the |show (?:my )?(?!me\b|calendar|events|all events)"
     r"[\w' -]*?(?:appointment|event|meeting|flight|session)\b",
     re.IGNORECASE,
 )
@@ -76,6 +76,8 @@ _DATE_PATTERNS = [
     r"later today",
     r"today",
     r"tonight",
+    r"next week(?: on)? (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)",
+    r"(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday) next week",
     r"(?:this|next) (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|week|weekend|month)",
     r"(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)",
     r"in (?:one|two|three|four|five|\d+) (?:day|days|week|weeks)",
@@ -104,13 +106,13 @@ _TOPIC_WORDS = (
     "yoga",
     "appointment",
     "meeting",
-    "main st",
+    "leg day",
 )
 
 
 def _message_from_prompt(user: str) -> str:
-    body = user.split("Context JSON:", 1)[0]
-    return body.replace("User message:", "", 1).strip()
+    body = user.rsplit("User message:", 1)[-1]
+    return body.split("Context JSON:", 1)[0].strip()
 
 
 def _strip_quotes(text: str) -> str:
@@ -133,7 +135,8 @@ def _classify(message: str) -> CommandName:
         return CommandName.NONE
 
     field_update = re.search(
-        r"\b(?:add|change|set) (?:location|description)\b|make .* \d+ (?:minutes|hours)",
+        r"\b(?:add|change|set) (?:the )?(?:location|description)\b|\bend at\b"
+        r"|make .* \d+ (?:minutes|hours)",
         lowered,
     )
 
@@ -179,13 +182,11 @@ _DURATION_FROM_NOW = re.compile(
 
 def _extract_date(message: str) -> str | None:
     text = _ALL_DAY_RE.sub(" ", message)
-    text = re.sub(r"next week on (\w+)", r"next \1", text, flags=re.IGNORECASE)
     text = _DURATION_FROM_NOW.sub(" ", text)  # goes to time_expression instead
     match = _DATE_RE.search(text)
     if not match:
         return None
-    phrase = match.group(0)
-    return "today" if phrase.lower() == "later today" else phrase
+    return match.group(0)
 
 
 def _extract_time(message: str) -> str | None:
@@ -227,6 +228,8 @@ def _extract_title(message: str) -> str | None:
     text = _LEAD_NOISE.sub("", text.strip())
     text = re.sub(r"\b(?:on my calendar|as|an?|the)\s*$", "", text.strip(), flags=re.IGNORECASE)
     text = text.strip(" ,.")
+    if text.lower() in {"something", "event", "an event"}:
+        return None
     return text or None
 
 
@@ -302,7 +305,7 @@ def _update_slots(message: str) -> UpdateEventSlots:
         slots["title"] = rename.group(2).strip()
         return UpdateEventSlots(**slots)
 
-    location = re.search(r"(?:add|change|set)\s+location\s+(?:to\s+)?(.+?)(?:\s+(?:to|of|for)\s+my?\b.*)?$", message, re.IGNORECASE)
+    location = re.search(r"(?:add|change|set)\s+(?:the\s+)?location\s+(?:to\s+)?(.+?)(?:\s+(?:to|of|for)\s+my?\b.*)?$", message, re.IGNORECASE)
     if location:
         slots["location"] = location.group(1).strip()
         return UpdateEventSlots(**slots)
@@ -327,6 +330,19 @@ def _update_slots(message: str) -> UpdateEventSlots:
     if duration and re.search(r"\bmake\b|\blong\b", lowered):
         slots["duration_minutes"] = int(duration.group(1))
         slots["new_time_expression"] = None
+
+    end_time = re.search(r"\bend at\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm))", lowered)
+    if end_time:
+        slots["new_end_time_expression"] = end_time.group(1)
+        return UpdateEventSlots(**slots)
+
+    day_and_time = re.search(
+        r"to\s+(tomorrow|today)\s+at\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm))", lowered
+    )
+    if day_and_time:
+        slots["new_date_expression"] = day_and_time.group(1)
+        slots["new_time_expression"] = day_and_time.group(2)
+        return UpdateEventSlots(**slots)
 
     target_time = re.search(r"to\s+((?:\d{1,2}(?::\d{2})?\s*(?:am|pm))|noon|midnight)", lowered)
     if target_time:
@@ -388,7 +404,12 @@ class MockOllamaClient:
         if schema is GetEventSlots:
             return _get_slots(message)  # type: ignore[return-value]
         if schema is UpdateEventSlots:
-            return _update_slots(message)  # type: ignore[return-value]
+            slots = _update_slots(message)
+            # The real model resolves implied references from context. One recent event
+            # is the only case simple enough to stand in for that here.
+            if slots.query is None and "E1:" in user and "E2:" not in user:
+                slots = slots.model_copy(update={"event_ref": "E1"})
+            return slots  # type: ignore[return-value]
         if schema is DeleteEventSlots:
             return _delete_slots(message)  # type: ignore[return-value]
         if schema is ConfirmationReply:

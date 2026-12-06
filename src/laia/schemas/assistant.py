@@ -50,6 +50,7 @@ class SearchEventsSlots(BaseModel):
 
 class GetEventSlots(BaseModel):
     query: str | None = None
+    event_ref: str | None = None
     date_expression: str | None = None
     timezone: str | None = None
     needs_clarification: bool = False
@@ -58,6 +59,7 @@ class GetEventSlots(BaseModel):
 
 class UpdateEventSlots(BaseModel):
     query: str | None = None
+    event_ref: str | None = None
     date_expression: str | None = None
     title: str | None = None
     description: str | None = None
@@ -78,6 +80,7 @@ class UpdateEventSlots(BaseModel):
 
 class DeleteEventSlots(BaseModel):
     query: str | None = None
+    event_ref: str | None = None
     date_expression: str | None = None
     timezone: str | None = None
     needs_clarification: bool = False

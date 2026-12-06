@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     ollama_model: str = "qwen2.5:7b"
     laia_timezone: str = "America/Chicago"
     conversation_ttl_minutes: int = 15
+    conversation_history_ttl_minutes: int = 720
     log_level: str = "INFO"
     default_event_duration_minutes: int = 60
 

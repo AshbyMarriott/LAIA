@@ -7,13 +7,27 @@ import time
 from laia.services.conversation import ConversationStore
 
 
-def test_ttl_expiry() -> None:
-    store = ConversationStore(ttl_minutes=0)  # expires immediately after set with 0 minutes
+def test_pending_ttl_expiry() -> None:
+    store = ConversationStore(ttl_minutes=15)
     # Use internal seconds override for a short TTL
     store._ttl_seconds = 1
     state = store.get_or_create()
     cid = state.conversation_id
     store.set_pending(cid, pending_type="confirmation", command="delete_event", target_event_id="x")
+    refreshed = store.get(cid)
+    assert refreshed is not None
+    assert refreshed.pending_type == "confirmation"
+    time.sleep(1.1)
+    refreshed = store.get(cid)
+    assert refreshed is not None
+    assert refreshed.pending_type is None
+    assert refreshed.target_event_id is None
+
+
+def test_conversation_ttl_expiry() -> None:
+    store = ConversationStore(ttl_minutes=15)
+    store._history_ttl_seconds = 1
+    cid = store.get_or_create().conversation_id
     assert store.get(cid) is not None
     time.sleep(1.1)
     assert store.get(cid) is None

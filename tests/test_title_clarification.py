@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from laia.orchestrator.pipeline import _is_title_clarification
+import pytest
+
+from laia.orchestrator.pipeline import _asks_for_title, _is_title_clarification
 from laia.schemas.assistant import CreateEventSlots
 
 
@@ -45,3 +47,29 @@ def test_is_title_clarification_false_when_title_already_set() -> None:
         clarification_question="What should I call this event?",
     )
     assert _is_title_clarification(slots) is False
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("What should I call this event?", True),
+        ("What should the title of this event be?", True),
+        ("What would you like to name it?", True),
+        ("What should this be titled?", True),
+        ("What's the name and start time?", False),
+        ("What time should it start?", False),
+        ("Which day did you mean?", False),
+        (None, False),
+    ],
+)
+def test_asks_for_title(question: str | None, expected: bool) -> None:
+    assert _asks_for_title(question) is expected
+
+
+def test_is_title_clarification_for_title_question_in_other_words() -> None:
+    slots = CreateEventSlots(
+        title=None,
+        date_expression="next Tuesday",
+        clarification_question="What should the title of this event be?",
+    )
+    assert _is_title_clarification(slots) is True
