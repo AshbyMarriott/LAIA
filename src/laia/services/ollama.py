@@ -100,7 +100,9 @@ class OllamaClient:
             if thinking:
                 detail += " (thinking was non-empty; try think=false or raise num_predict)"
             raise OllamaError(detail)
-        logger.debug("structured schema=%s content=%s", schema.__name__, content)
+        if logger.isEnabledFor(logging.DEBUG):
+            # Models often pretty-print JSON. One line keeps the whole response greppable.
+            logger.debug("structured schema=%s content=%s", schema.__name__, " ".join(content.split()))
         try:
             return schema.model_validate_json(content)
         except ValidationError as exc:
