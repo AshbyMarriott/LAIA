@@ -844,7 +844,8 @@ async def run_eval(
     category_totals: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     failures: list[str] = []
 
-    with out_path.open("w", encoding="utf-8") as fh:
+    # One recorder for single utterances; conversations nest their own per turn.
+    with out_path.open("w", encoding="utf-8") as fh, _TurnRecorder() as recorder:
         for utterance in utterances:
             await _reset_db(engine)
             if "turns" in utterance:
@@ -890,6 +891,7 @@ async def run_eval(
             async with factory() as session:
                 ctx = await _seed(session, utterance.get("seed"), now=now)
                 orch = Orchestrator(session, ollama=ollama, store=store, pipeline=pipeline)
+                recorder.take()  # drop anything a conversation's turns left behind
 
                 started = time.perf_counter()
                 notes = None
@@ -925,6 +927,7 @@ async def run_eval(
                     response = None
 
                 latency_ms = int((time.perf_counter() - started) * 1000)
+                fallbacks, model_outputs = recorder.take()
                 if ok:
                     passed += 1
                 if wrong_write:
@@ -948,13 +951,19 @@ async def run_eval(
                     "latency_ms": latency_ms,
                     "notes": notes,
                     "reply": getattr(response, "reply", None),
+                    "fallbacks": fallbacks,
+                    "model_outputs": model_outputs,
                 }
                 fh.write(json.dumps(record) + "\n")
                 print(
                     f"{'PASS' if ok else 'FAIL'} {utterance['id']} "
                     f"expected={utterance['expected_command']} actual={actual_command} "
-                    f"{latency_ms}ms"
+                    f"fallbacks={','.join(fallbacks) or '-'} {latency_ms}ms"
                 )
+                if not ok:
+                    print(f"       {notes}\n       reply: {getattr(response, 'reply', None)!r}")
+                    for output in model_outputs:
+                        print(f"       model: {output}")
                 await session.commit()
 
     await ollama.aclose()

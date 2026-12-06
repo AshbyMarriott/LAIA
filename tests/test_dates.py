@@ -360,3 +360,65 @@ def test_next_week_alone_is_unchanged() -> None:
         date_expression="next week", time_expression="11am", timezone=TZ, now=SATURDAY_EVENING
     )
     assert bounds.start_at.isoformat().startswith("2026-12-12T11:00:00")
+
+
+@pytest.mark.parametrize(
+    ("date_expression", "time_expression", "question"),
+    [
+        ("tomorrow", "morning", "What time in the morning?"),
+        ("today", "this evening", "What time in the evening?"),
+        ("Friday", "afternoon", "What time in the afternoon?"),
+        ("today", "tonight", "What time tonight?"),
+        (None, "tomorrow morning", "What time in the morning?"),
+    ],
+)
+def test_part_of_day_without_a_clock_time_asks(
+    date_expression: str | None, time_expression: str, question: str
+) -> None:
+    # dateparser would quietly pick 9:00 for "morning"; create_rel_008 wrote that.
+    with pytest.raises(DateResolutionError, match=question):
+        resolve_event_bounds(
+            date_expression=date_expression,
+            time_expression=time_expression,
+            timezone=TZ,
+            now=SATURDAY_EVENING,
+        )
+
+
+def test_part_of_day_end_time_asks() -> None:
+    with pytest.raises(DateResolutionError, match="What time in the evening?"):
+        resolve_event_bounds(
+            date_expression="tomorrow",
+            time_expression="2pm",
+            end_time_expression="evening",
+            timezone=TZ,
+            now=SATURDAY_EVENING,
+        )
+
+
+@pytest.mark.parametrize(
+    ("date_expression", "time_expression", "expected"),
+    [
+        ("tomorrow morning", "8am", "2026-12-06T08:00:00"),
+        ("tomorrow", "8 in the morning", "2026-12-06T08:00:00"),
+        ("tomorrow", "noon", "2026-12-06T12:00:00"),
+        ("tonight", "9pm", "2026-12-05T21:00:00"),
+    ],
+)
+def test_part_of_day_with_a_clock_time_resolves(
+    date_expression: str, time_expression: str, expected: str
+) -> None:
+    bounds = resolve_event_bounds(
+        date_expression=date_expression,
+        time_expression=time_expression,
+        timezone=TZ,
+        now=SATURDAY_EVENING,
+    )
+    assert bounds.start_at.isoformat().startswith(expected)
+
+
+def test_part_of_day_does_not_affect_all_day() -> None:
+    bounds = resolve_event_bounds(
+        date_expression="tomorrow morning", all_day=True, timezone=TZ, now=SATURDAY_EVENING
+    )
+    assert bounds.start_at.date().isoformat() == "2026-12-06"

@@ -177,7 +177,8 @@ In a conversation, each turn can use the same fields, and also declares its
 database changes under `writes` (`create`, `update`, `delete`). The turn's database
 changes must match them exactly: touching another event, writing the wrong values,
 or changing an undeclared field is a `silent_wrong_write`. A conversation stops at
-its first failed turn, and each turn records which `message_text.py` fallbacks fired.
+its first failed turn. Each turn, and each full-suite utterance, records which
+`message_text.py` fallbacks fired and what the model returned.
 
 See [`evals/MODEL_BAKEOFF.md`](evals/MODEL_BAKEOFF.md) for model comparison steps.
 

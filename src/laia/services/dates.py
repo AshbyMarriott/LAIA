@@ -88,6 +88,36 @@ def is_bare_weekday(expression: str) -> bool:
     return expression.strip().lower().removeprefix("on ").strip() in _WEEKDAYS
 
 
+_DAY_PART = re.compile(r"\b(morning|afternoon|evening|tonight|night)\b", re.IGNORECASE)
+_CLOCK_HINT = re.compile(r"\d|\bnoon\b|\bmidnight\b|\bnow\b", re.IGNORECASE)
+_DAY_PART_WORDS = {
+    "morning": "in the morning",
+    "afternoon": "in the afternoon",
+    "evening": "in the evening",
+    "tonight": "tonight",
+    "night": "at night",
+}
+
+
+def vague_day_part(time_expression: str | None) -> str | None:
+    """The part of the day a time names without a clock time, such as "morning".
+
+    "morning" or "this evening" return it; "8am", "tomorrow morning at 8" and
+    "in two hours" return None.
+    """
+    if not time_expression or _CLOCK_HINT.search(time_expression):
+        return None
+    match = _DAY_PART.search(time_expression)
+    return match.group(1).lower() if match else None
+
+
+def _require_clock_time(time_expression: str | None) -> None:
+    part = vague_day_part(time_expression)
+    if part is not None:
+        # dateparser would pick a time such as 9:00 for "morning"; ask instead of guessing.
+        raise DateResolutionError(f"What time {_DAY_PART_WORDS[part]}? Give a time like 9am.")
+
+
 def is_all_day_phrase(expression: str | None) -> bool:
     """True when a follow-up or time slot clearly means an all-day event."""
     if not expression:
@@ -284,6 +314,8 @@ def resolve_event_bounds(
 
     if not date_expression and not time_expression:
         raise DateResolutionError("A date or time expression is required")
+    _require_clock_time(time_expression)
+    _require_clock_time(end_time_expression)
 
     if date_expression and time_expression:
         combined = f"{date_expression} {time_expression}"

@@ -237,3 +237,15 @@ def recover_title(message: str, expressions: list[str]) -> str | None:
     if all(word.lower() in _GENERIC_NAMES for word in words):
         return None
     return text
+
+
+_CLOCK_TIME = re.compile(
+    r"\b\d{1,2}(?::\d{2})?\s*[ap]\.?m\b\.?|\b\d{1,2}:\d{2}\b|\bnoon\b|\bmidnight\b",
+    re.IGNORECASE,
+)
+
+
+def clock_times(message: str) -> list[str]:
+    """Explicit clock times in a message, such as "8am" or "14:30", outside quoted text."""
+    unquoted = _QUOTED.sub(" ", message)
+    return [match.group(0).strip() for match in _CLOCK_TIME.finditer(unquoted)]

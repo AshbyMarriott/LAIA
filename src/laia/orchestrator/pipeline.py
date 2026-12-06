@@ -18,6 +18,7 @@ from laia.models.event import Event
 from laia.orchestrator import prompts
 from laia.orchestrator.message_text import (
     clean_title,
+    clock_times,
     is_placeholder_title,
     is_reference_only,
     ordinal_reference,
@@ -58,6 +59,7 @@ from laia.services.dates import (
     names_calendar_date,
     resolve_event_bounds,
     resolve_range,
+    vague_day_part,
 )
 from laia.services.ollama import OllamaClient, OllamaError, get_ollama_client
 
@@ -500,6 +502,32 @@ _TIME_QUESTION_HINTS = (
 )
 
 
+def _fill_vague_time(slots: CreateEventSlots, message: str) -> CreateEventSlots:
+    """Take the message's own clock time when the model gave only "morning" or no time.
+
+    "Add yoga tomorrow morning at 8am" must not become 9am because the model kept
+    "morning" and dropped "8am". Only one unambiguous clock time is used, so a range
+    like "8am to 10am" is left for the model's slots or a clarification.
+    """
+    if slots.all_day or slots.end_time_expression or not slots.date_expression:
+        return slots
+    if slots.time_expression and vague_day_part(slots.time_expression) is None:
+        return slots
+    if clock_times(slots.date_expression):
+        return slots  # the time is already in the date expression
+    times = clock_times(message)
+    if len(times) != 1:
+        return slots
+    update: dict[str, Any] = {"time_expression": times[0]}
+    question = (slots.clarification_question or "").lower()
+    if slots.needs_clarification and (
+        not question or any(hint in question for hint in _TIME_QUESTION_HINTS)
+    ):
+        update |= {"needs_clarification": False, "clarification_question": None}
+    _log_fallback("clock_times", "create_time")
+    return slots.model_copy(update=update)
+
+
 def _is_title_clarification(slots: CreateEventSlots) -> bool:
     """True when the pending create clarification is asking for a title.
 
@@ -773,6 +801,7 @@ class Orchestrator:
     async def _create_event(self, state: ConversationState, message: str) -> ChatResponse:
         slots = await self._ask_model(state, prompts.CREATE_SLOTS_SYSTEM, message, CreateEventSlots)
         slots = _fill_missing_title(slots, message)
+        slots = _fill_vague_time(slots, message)
         if slots.needs_clarification:
             question = slots.clarification_question or "What time should I schedule that for?"
             return self._ask_create_clarification(state, slots, question)

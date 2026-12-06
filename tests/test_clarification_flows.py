@@ -620,6 +620,76 @@ async def test_create_with_title_still_asks_a_time_question(
     assert response.pending.type == "slot_clarification"
 
 
+@pytest.mark.parametrize(
+    ("date_expression", "time_expression"),
+    [("tomorrow morning", "morning"), ("tomorrow", "morning"), ("tomorrow morning", None)],
+)
+async def test_create_takes_the_clock_time_over_a_part_of_day(
+    session: AsyncSession,
+    store: ConversationStore,
+    date_expression: str,
+    time_expression: str | None,
+) -> None:
+    # create_rel_008 on the real model: "tomorrow morning at 8am" was created at 9am.
+    orch = _orch(
+        session,
+        store,
+        classify(CommandName.CREATE_EVENT),
+        create_slots(
+            title="Yoga", date_expression=date_expression, time_expression=time_expression
+        ),
+    )
+    response = await orch.handle(message="Add yoga tomorrow morning at 8am")
+    assert response.action is not None, response.reply
+    assert "8:00 AM" in response.reply
+
+
+async def test_create_asks_for_a_time_when_only_part_of_day_is_given(
+    session: AsyncSession, store: ConversationStore
+) -> None:
+    orch = _orch(
+        session,
+        store,
+        classify(CommandName.CREATE_EVENT),
+        create_slots(title="Gym", date_expression="tomorrow", time_expression="morning"),
+    )
+    first = await orch.handle(message="Add gym tomorrow morning")
+    assert first.action is None
+    assert first.pending is not None
+    assert first.reply.startswith("What time in the morning?")
+    second = await orch.handle(message="7am", conversation_id=first.conversation_id)
+    assert second.action is not None, second.reply
+    assert "7:00 AM" in second.reply
+
+
+async def test_create_does_not_pick_one_end_of_a_range(
+    session: AsyncSession, store: ConversationStore
+) -> None:
+    orch = _orch(
+        session,
+        store,
+        classify(CommandName.CREATE_EVENT),
+        create_slots(title="Workshop", date_expression="tomorrow", time_expression="morning"),
+    )
+    response = await orch.handle(message="Add workshop tomorrow morning from 8am to 10am")
+    assert response.action is None
+    assert response.pending is not None
+
+
+async def test_create_ignores_a_clock_time_inside_a_quoted_title(
+    session: AsyncSession, store: ConversationStore
+) -> None:
+    orch = _orch(
+        session,
+        store,
+        classify(CommandName.CREATE_EVENT),
+        create_slots(title="9am club", date_expression="tomorrow", time_expression="evening"),
+    )
+    response = await orch.handle(message='Add "9am club" tomorrow evening')
+    assert response.action is None
+    assert response.reply.startswith("What time in the evening?")
+
+
 async def test_create_still_asks_when_message_has_no_title(
     session: AsyncSession, store: ConversationStore
 ) -> None:
