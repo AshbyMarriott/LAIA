@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from evals.harness.run import (
+    ROOT,
+    _check_writes,
     _expected_start_matches,
     _Grader,
+    _require_disposable_database,
     _seed,
     _standard_seed_events,
+    _validate_utterances,
 )
 from laia.schemas.assistant import ActionResult, ChatResponse, PendingState
 from laia.schemas.events import EventCreate
@@ -372,3 +377,135 @@ def test_get_and_search_utterances_are_seeded() -> None:
     for utterance in suite:
         if utterance["category"] in {"get_event", "search"}:
             assert utterance.get("seed") == "standard", utterance["id"]
+
+
+# ---------------------------------------------------------------- conversations
+
+
+def _event_row(title="Gym", hour=18, minutes=60, location=None):
+    start = (_now() + timedelta(days=1)).replace(hour=hour, minute=0, second=0, microsecond=0)
+    return {
+        "title": title,
+        "location": location,
+        "description": None,
+        "all_day": False,
+        "start_at": start,
+        "end_at": start + timedelta(minutes=minutes),
+    }
+
+
+def _check(before, after, writes=None, keys=None):
+    return _check_writes(before, after, writes or {}, {} if keys is None else keys, now=_now())
+
+
+def test_no_change_with_no_declared_write_passes() -> None:
+    rows = {"a": _event_row()}
+    assert _check(rows, dict(rows)) == ([], False)
+
+
+def test_update_to_the_wrong_event_is_a_silent_wrong_write() -> None:
+    before = {"gym": _event_row("Gym"), "dentist": _event_row("Dentist", hour=15)}
+    after = {**before, "dentist": _event_row("Dentist", hour=21)}
+    problems, wrong = _check(
+        before,
+        after,
+        {"update": {"Gym": {"start": {"days_from_today": 1, "time": "21:00"}}}},
+        {"Gym": "gym", "Dentist": "dentist"},
+    )
+    assert wrong
+    assert any("'Dentist'" in problem for problem in problems)
+
+
+def test_update_with_the_wrong_values_is_a_silent_wrong_write() -> None:
+    before = {"gym": _event_row(hour=18)}
+    after = {"gym": _event_row(hour=20)}
+    problems, wrong = _check(
+        before,
+        after,
+        {"update": {"Gym": {"start": {"days_from_today": 1, "time": "21:00"}}}},
+        {"Gym": "gym"},
+    )
+    assert wrong
+    assert problems
+
+
+def test_update_that_also_changes_another_field_is_a_silent_wrong_write() -> None:
+    before = {"gym": _event_row(hour=18)}
+    after = {"gym": _event_row("Leg day", hour=20)}
+    problems, wrong = _check(
+        before, after, {"update": {"Gym": {"title": "Leg day"}}}, {"Gym": "gym"}
+    )
+    assert wrong
+    assert "also changed" in problems[0]
+
+
+def test_correct_update_passes() -> None:
+    before = {"gym": _event_row(hour=18)}
+    after = {"gym": _event_row(hour=21)}
+    writes = {"update": {"Gym": {"start": {"days_from_today": 1, "time": "21:00"}, "minutes": 60}}}
+    assert _check(before, after, writes, {"Gym": "gym"}) == ([], False)
+
+
+def test_missing_write_fails_without_being_a_wrong_write() -> None:
+    rows = {"gym": _event_row()}
+    problems, wrong = _check(rows, dict(rows), {"update": {"Gym": {"title": "X"}}}, {"Gym": "gym"})
+    assert problems
+    assert not wrong
+
+
+def test_undeclared_delete_and_duplicate_create_are_wrong_writes() -> None:
+    before = {"gym": _event_row()}
+    assert _check(before, {})[1]
+    assert _check(before, {**before, "new": _event_row("Gym")})[1]
+
+
+def test_create_records_its_key_for_later_turns() -> None:
+    keys: dict[str, str] = {}
+    after = {"new": _event_row("Dentist appointment")}
+    writes = {"create": [{"as": "dentist", "title_contains": "dentist"}]}
+    assert _check({}, after, writes, keys) == ([], False)
+    assert keys == {"dentist": "new"}
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "postgresql+asyncpg://laia:laia@postgres:5432/laia",
+        "postgresql+asyncpg://laia:laia@localhost:5432/calendar",
+    ],
+)
+def test_harness_refuses_databases_that_arent_disposable(url: str) -> None:
+    with pytest.raises(SystemExit, match="Refusing to run"):
+        _require_disposable_database(url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "postgresql+asyncpg://laia:laia@localhost:5432/laia_test",
+        "postgresql+asyncpg://laia:laia@postgres:5432/laia_evals",
+    ],
+)
+def test_harness_accepts_disposable_databases(url: str) -> None:
+    _require_disposable_database(url)
+
+
+def test_conversation_suite_is_valid() -> None:
+    suite = json.loads((ROOT / "evals/utterances/conversations.json").read_text())
+    _validate_utterances(suite)
+    assert all("turns" in conversation for conversation in suite)
+
+
+@pytest.mark.parametrize(
+    "turn",
+    [
+        {"message": ""},
+        {"message": "x", "expected_command": "nope"},
+        {"message": "x", "writes": {"rename": {}}},
+        {"message": "x", "writes": {"update": {"Gym": {"tittle": "y"}}}},
+        {"message": "x", "writes": {"create": [{"start": {"hour": 3}}]}},
+    ],
+)
+def test_validation_rejects_bad_turns(turn: dict) -> None:
+    with pytest.raises(ValueError):
+        _validate_utterances([{"id": "c", "turns": [turn]}])

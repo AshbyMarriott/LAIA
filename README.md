@@ -122,17 +122,34 @@ Utterance sets:
 
 - `evals/utterances/phase3_create_search.json` (≥50 create/search)
 - `evals/utterances/full_suite.json` (≥100 across all commands)
+- `evals/utterances/conversations.json` (multi-turn conversations)
+
+The harness drops every table in its target database, so it refuses any database
+whose name doesn't contain `test` or `eval`.
 
 ```bash
 PYTHONPATH=src python -m evals.harness.run --dry-run
-PYTHONPATH=src python -m evals.harness.run \
-  --utterances evals/utterances/full_suite.json \
-  --model qwen2.5:7b
 
 # Harness smoke run without a live Ollama (deterministic heuristics, not accuracy):
 PYTHONPATH=src python -m evals.harness.run \
-  --utterances evals/utterances/full_suite.json --mock
+  --utterances evals/utterances/full_suite.json --mock \
+  --database-url postgresql+asyncpg://laia:laia@localhost:5432/laia_test
 ```
+
+To measure a real model, run the `evals` Compose service on the GPU host. It uses
+its own `laia_evals` database, so create that once:
+
+```bash
+docker compose exec postgres createdb -U laia laia_evals
+
+# Conversations (the default)
+docker compose run --rm --build evals
+
+# Any other suite
+docker compose run --rm evals --utterances evals/utterances/full_suite.json
+```
+
+Results land in `evals/results/` on the host.
 
 Each utterance runs against a freshly reset database. Utterances that reference
 existing events declare a `seed` fixture (`standard`, `two_dentists`,
@@ -154,6 +171,12 @@ Grading is strict:
   pending calendar workflow.
 - Any executed write the utterance did not call for (including a delete after
   the user answers "no") is counted as a `silent_wrong_write`.
+
+In a conversation, each turn can use the same fields, and also declares its
+database changes under `writes` (`create`, `update`, `delete`). The turn's database
+changes must match them exactly: touching another event, writing the wrong values,
+or changing an undeclared field is a `silent_wrong_write`. A conversation stops at
+its first failed turn, and each turn records which `message_text.py` fallbacks fired.
 
 See [`evals/MODEL_BAKEOFF.md`](evals/MODEL_BAKEOFF.md) for model comparison steps.
 
