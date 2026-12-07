@@ -41,7 +41,7 @@ class ChatSettings(BaseSettings):
     # Must match the Ollama server's OLLAMA_CONTEXT_LENGTH; Compose passes the same value to
     # both. Chat doesn't send its own num_ctx, because a size that differs from the calendar's
     # makes Ollama reload the model on every switch between them.
-    context_tokens: int = Field(default=8192, gt=0)
+    context_tokens: int = Field(default=16384, gt=0)
     # Reply budget within the window. Thinking counts against it, so it is much larger than
     # structured calls use. A reply that reaches it is cut off and flagged as truncated.
     max_tokens: int = Field(default=4096, gt=0)

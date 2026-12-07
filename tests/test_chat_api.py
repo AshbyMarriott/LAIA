@@ -105,13 +105,17 @@ async def test_truncated_reply_is_200_and_flagged(
     assert response.json()["truncated"] is True
 
 
-async def test_message_too_long_for_context_is_413(
-    chat_client: AsyncClient, model: FakeChatModel
-) -> None:
-    # Within the schema's 32,000 limit but over the default 4,096-token prompt budget.
-    response = await chat_client.post(
-        "/api/chat", json={"message": "m" * 20_000}, headers=HEADERS
+async def test_message_too_long_for_context_is_413(model: FakeChatModel) -> None:
+    # A small window: at the default 16384, even the schema's 32,000-character maximum fits.
+    app = create_app()
+    app.dependency_overrides[get_chat_service] = lambda: ChatService(
+        model,
+        InMemoryChatHistoryStore(ttl_minutes=10),
+        ChatSettings(_env_file=None, context_tokens=8192, max_tokens=4096),
     )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        # Within the schema's 32,000 limit but over this 4,096-token prompt budget.
+        response = await client.post("/api/chat", json={"message": "m" * 20_000}, headers=HEADERS)
 
     assert response.status_code == 413
     assert "characters fit" in response.json()["detail"]

@@ -85,7 +85,7 @@ def test_settings_bound_temperature() -> None:
 def test_settings_errors_do_not_echo_env_file_values(tmp_path) -> None:
     env_file = tmp_path / ".env"
     # A model-level check: its error would otherwise print every input, file values included.
-    env_file.write_text("LAIA_API_KEY=super-secret-key\nCHAT_MAX_TOKENS=8000\n")
+    env_file.write_text("LAIA_API_KEY=super-secret-key\nCHAT_MAX_TOKENS=16000\n")
     with pytest.raises(ValidationError) as info:
         ChatSettings(_env_file=env_file)
     assert "super-secret-key" not in str(info.value)
