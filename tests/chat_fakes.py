@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
+from laia.chat.debug_log import ChatDebugRecord
 from laia.services.ollama import ChatChunk, ChatMessage
 
 
@@ -49,3 +50,13 @@ class FakeChatModel:
             if isinstance(item, Exception):
                 raise item
             yield item
+
+
+class MemoryRecorder:
+    """Keeps debug records in a list instead of writing files."""
+
+    def __init__(self) -> None:
+        self.records: list[ChatDebugRecord] = []
+
+    def record(self, entry: ChatDebugRecord) -> None:
+        self.records.append(entry)

@@ -41,6 +41,12 @@ services:
       CHAT_HISTORY_TURNS: ${CHAT_HISTORY_TURNS:-}
       CHAT_HISTORY_TTL_MINUTES: ${CHAT_HISTORY_TTL_MINUTES:-}
       CHAT_SYSTEM_PROMPT: ${CHAT_SYSTEM_PROMPT:-}
+      # Writes full chats to ./local/logs/chat (mounted below). Create that folder first.
+      CHAT_DEBUG_LOG: ${CHAT_DEBUG_LOG:-}
+    volumes:
+      # Create ./local/logs/chat as your own user before starting: a folder Docker creates
+      # is owned by root, and you couldn't delete the logs without sudo.
+      - ./local/logs:/app/local/logs
     ports:
       - "${API_BIND_ADDRESS:-127.0.0.1}:8000:8000"
     healthcheck:

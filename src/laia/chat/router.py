@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from laia.api.auth import require_api_key
 from laia.chat.budget import ChatInputTooLong
 from laia.chat.config import get_chat_settings
+from laia.chat.debug_log import get_chat_recorder
 from laia.chat.schemas import ChatRequest, ChatResponse
 from laia.chat.service import ChatService
 from laia.chat.store import get_chat_store
@@ -23,7 +24,7 @@ router = APIRouter(prefix="/api/chat", tags=["chat"], dependencies=[Depends(requ
 async def get_chat_service() -> AsyncIterator[ChatService]:
     client = get_ollama_client()
     try:
-        yield ChatService(client, get_chat_store(), get_chat_settings())
+        yield ChatService(client, get_chat_store(), get_chat_settings(), get_chat_recorder())
     finally:
         await client.aclose()
 

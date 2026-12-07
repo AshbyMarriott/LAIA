@@ -2,7 +2,8 @@
 
 `stream()` is the core and yields events as the reply arrives. `reply()` collects them for
 the JSON endpoint, and a streaming endpoint can relay the same events. History is written
-only after a complete, non-empty reply, so a failed or abandoned stream leaves no trace.
+only after a complete, non-empty reply, so a failed or abandoned stream leaves no trace in
+it. The debug recorder, by contrast, gets one record per request whatever the outcome.
 """
 
 from __future__ import annotations
@@ -10,12 +11,14 @@ from __future__ import annotations
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
+from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Protocol
 
-from laia.chat.budget import estimate_tokens, fit_history
+from laia.chat.budget import ChatInputTooLong, estimate_tokens, fit_history
 from laia.chat.config import ChatSettings
+from laia.chat.debug_log import ChatDebugRecord, ChatRecorder, NullChatRecorder
 from laia.chat.store import ChatHistoryStore
 from laia.services.ollama import ChatChunk, ChatMessage, OllamaError
 
@@ -60,17 +63,24 @@ def new_conversation_id() -> str:
 
 
 class ChatService:
-    def __init__(self, model: ChatModel, store: ChatHistoryStore, settings: ChatSettings) -> None:
+    def __init__(
+        self,
+        model: ChatModel,
+        store: ChatHistoryStore,
+        settings: ChatSettings,
+        recorder: ChatRecorder | None = None,
+    ) -> None:
         self._model = model
         self._store = store
         self._settings = settings
+        self._recorder = recorder or NullChatRecorder()
 
     async def stream(
         self,
         message: str,
         conversation_id: str | None = None,
         think: bool | None = None,
-    ) -> AsyncIterator[ChatEvent]:
+    ) -> AsyncGenerator[ChatEvent, None]:
         """Yield ChatStarted, then ChatDelta per content piece, then ChatCompleted.
 
         Raises ChatInputTooLong before calling the model if the message can't fit the context
@@ -78,67 +88,106 @@ class ChatService:
         """
         cid = conversation_id or new_conversation_id()
         use_think = self._settings.think if think is None else think
-        stored = await self._store.recent_turns(cid, self._settings.history_turns)
-        history = fit_history(
-            stored, self._settings.system_prompt, message, self._settings.prompt_budget()
-        )
-        messages = [
-            ChatMessage(role="system", content=self._settings.system_prompt),
-            *(ChatMessage(role=turn.role, content=turn.content) for turn in history),
-            ChatMessage(role="user", content=message),
-        ]
-
-        started = time.perf_counter()
-        yield ChatStarted(conversation_id=cid)
-        parts: list[str] = []
-        thinking_chars = 0
-        final = ChatChunk()
-        async for chunk in self._model.chat_stream(
-            messages=messages,
+        record = ChatDebugRecord(
+            conversation_id=cid,
+            message=message,
             model=self._settings.resolved_model(),
-            temperature=self._settings.temperature,
             think=use_think,
-            num_predict=self._settings.max_tokens,
-        ):
-            # Discarded for now. Planned: store it with the reply in database history for a
-            # "View reasoning" option, never in the context sent back to the model.
-            thinking_chars += len(chunk.thinking)
-            if chunk.content:
-                parts.append(chunk.content)
-                yield ChatDelta(text=chunk.content)
-            if chunk.done:
-                final = chunk
+            temperature=self._settings.temperature,
+            max_tokens=self._settings.max_tokens,
+            context_tokens=self._settings.context_tokens,
+        )
+        started = time.perf_counter()
+        parts: list[str] = []
+        thinking: list[str] = []
+        try:
+            stored = await self._store.recent_turns(cid, self._settings.history_turns)
+            history = fit_history(
+                stored, self._settings.system_prompt, message, self._settings.prompt_budget()
+            )
+            messages = [
+                ChatMessage(role="system", content=self._settings.system_prompt),
+                *(ChatMessage(role=turn.role, content=turn.content) for turn in history),
+                ChatMessage(role="user", content=message),
+            ]
+            record.prompt = [{"role": m.role, "content": m.content} for m in messages]
+            record.history_turns = len(history)
+            record.history_dropped = len(stored) - len(history)
+            record.estimated_prompt_tokens = sum(estimate_tokens(m.content) for m in messages)
 
-        truncated = final.done_reason == "length"
-        reply = "".join(parts).strip()
-        if not reply:
-            # Nothing to show, so this fails even when truncated: thinking used the budget.
-            detail = "The model returned an empty reply"
-            if thinking_chars:
-                detail += " (it was still thinking; raise CHAT_MAX_TOKENS)"
-            raise OllamaError(detail)
+            yield ChatStarted(conversation_id=cid)
+            final = ChatChunk()
+            async for chunk in self._model.chat_stream(
+                messages=messages,
+                model=record.model,
+                temperature=self._settings.temperature,
+                think=use_think,
+                num_predict=self._settings.max_tokens,
+            ):
+                # Kept only in the debug log for now. Planned: store it with the reply in
+                # database history for a "View reasoning" option, never in the context sent
+                # back to the model.
+                if chunk.thinking:
+                    thinking.append(chunk.thinking)
+                if chunk.content:
+                    parts.append(chunk.content)
+                    yield ChatDelta(text=chunk.content)
+                if chunk.done:
+                    final = chunk
 
-        await self._store.append_exchange(cid, message, reply, truncated=truncated)
-        estimated_prompt = sum(estimate_tokens(m.content) for m in messages)
-        log = logger.warning if truncated else logger.info
+            truncated = final.done_reason == "length"
+            record.done_reason = final.done_reason
+            record.truncated = truncated
+            record.prompt_tokens = final.prompt_tokens
+            record.output_tokens = final.output_tokens
+            reply = "".join(parts).strip()
+            if not reply:
+                # Nothing to show, so this fails even when truncated: thinking used the budget.
+                detail = "The model returned an empty reply"
+                if thinking:
+                    detail += " (it was still thinking; raise CHAT_MAX_TOKENS)"
+                raise OllamaError(detail)
+
+            await self._store.append_exchange(cid, message, reply, truncated=truncated)
+            record.outcome = "truncated" if truncated else "completed"
+            record.latency_ms = int((time.perf_counter() - started) * 1000)
+            self._log_reply(record, len(reply), sum(map(len, thinking)))
+            yield ChatCompleted(conversation_id=cid, reply=reply, truncated=truncated)
+        except ChatInputTooLong:
+            record.outcome = "too_long"
+            raise
+        except Exception as exc:
+            record.outcome = "failed"
+            record.error = f"{type(exc).__name__}: {exc}"
+            raise
+        finally:
+            # A client disconnect arrives as GeneratorExit or CancelledError, which aren't
+            # Exceptions, so an unfinished request keeps the default outcome "abandoned".
+            record.reply = "".join(parts)
+            record.thinking = "".join(thinking)
+            if record.latency_ms is None:
+                record.latency_ms = int((time.perf_counter() - started) * 1000)
+            self._recorder.record(record)
+
+    def _log_reply(self, record: ChatDebugRecord, reply_chars: int, thinking_chars: int) -> None:
+        log = logger.warning if record.truncated else logger.info
         log(
             "chat_reply conversation_id=%s history_turns=%s history_dropped=%s think=%s "
             "thinking_chars=%s reply_chars=%s done_reason=%s truncated=%s "
             "estimated_prompt_tokens=%s prompt_tokens=%s output_tokens=%s latency_ms=%s",
-            cid,
-            len(history),
-            len(stored) - len(history),
-            use_think,
+            record.conversation_id,
+            record.history_turns,
+            record.history_dropped,
+            record.think,
             thinking_chars,
-            len(reply),
-            final.done_reason,
-            truncated,
-            estimated_prompt,
-            final.prompt_tokens,
-            final.output_tokens,
-            int((time.perf_counter() - started) * 1000),
+            reply_chars,
+            record.done_reason,
+            record.truncated,
+            record.estimated_prompt_tokens,
+            record.prompt_tokens,
+            record.output_tokens,
+            record.latency_ms,
         )
-        yield ChatCompleted(conversation_id=cid, reply=reply, truncated=truncated)
 
     async def reply(
         self,
@@ -146,7 +195,10 @@ class ChatService:
         conversation_id: str | None = None,
         think: bool | None = None,
     ) -> ChatCompleted:
-        async for event in self.stream(message, conversation_id, think):
-            if isinstance(event, ChatCompleted):
-                return event
+        # aclosing: close the stream as soon as it completes, so its debug record is written
+        # now rather than whenever the generator is garbage collected.
+        async with aclosing(self.stream(message, conversation_id, think)) as events:
+            async for event in events:
+                if isinstance(event, ChatCompleted):
+                    return event
         raise OllamaError("The chat stream ended without completing")  # pragma: no cover

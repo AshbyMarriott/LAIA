@@ -118,6 +118,25 @@ The prompt and the reply share the model's context window (`OLLAMA_CONTEXT_LENGT
 
 Chat history is kept in memory, so restarting the API clears it.
 
+### Chat debug log
+
+For diagnosing replies and tuning prompts, set `CHAT_DEBUG_LOG=true`. Each chat request then adds one JSON line to `local/logs/chat/chat-YYYY-MM-DD.jsonl`, failed and abandoned requests included. A line holds the exact prompt sent to the model after history trimming, the reply, the model's reasoning, token counts, latency and the outcome.
+
+The files contain everything said in chat, so the log is off by default, and `local/` is gitignored. Compose mounts `./local/logs` into the API container. Create the folder as your own user before starting, or Docker creates it owned by root:
+
+```bash
+mkdir -p local/logs/chat
+```
+
+The log files themselves are owned by root, but you can delete them because you own the folder. Read them with the reader script, which needs only `python3`:
+
+```bash
+python3 scripts/chat_log.py --list              # conversations in the newest file
+python3 scripts/chat_log.py -c chat_4a37        # one conversation, reasoning included
+python3 scripts/chat_log.py -c chat_4a37 --prompt   # plus the exact prompt each time
+python3 scripts/chat_log.py --all --failures    # requests that didn't complete
+```
+
 ### Optional CLI
 
 ```bash
@@ -228,6 +247,7 @@ the accompanying `*.summary.json`.
 | `CHAT_HISTORY_TURNS` | Stored turns sent with each message (default 20) |
 | `CHAT_HISTORY_TTL_MINUTES` | Idle chat history TTL (default 720) |
 | `CHAT_SYSTEM_PROMPT` | Replaces the default chat system prompt |
+| `CHAT_DEBUG_LOG` | Write full chat requests to `local/logs/chat` (default `false`) |
 
 ## Project layout
 

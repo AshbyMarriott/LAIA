@@ -49,6 +49,11 @@ class ChatSettings(BaseSettings):
     history_turns: int = Field(default=20, ge=0)
     history_ttl_minutes: int = Field(default=720, gt=0)
     system_prompt: str = DEFAULT_SYSTEM_PROMPT
+    # Write each request, with its full prompt and reasoning, to a JSONL file. See debug_log.py.
+    debug_log: bool = False
+    # Relative to the working directory: the repo locally, /app in the container, where
+    # Compose mounts ./local/logs. local/ is gitignored.
+    debug_log_dir: str = "local/logs/chat"
 
     @model_validator(mode="after")
     def _leave_room_for_the_prompt(self) -> ChatSettings:
