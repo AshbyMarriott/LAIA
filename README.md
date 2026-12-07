@@ -7,6 +7,7 @@ LAIA (Local AI Assistant) is a self-hosted assistant that runs on a desktop mach
 - Docker Compose stack: `api`, `postgres`, `ollama`
 - Calendar REST CRUD (`/api/events`)
 - Natural-language assistant (`POST /api/assistant/chat`)
+- General chat with the local model (`POST /api/chat`)
 - Structured LLM outputs validated with Pydantic
 - Deterministic relative-date resolution in Python
 - Clarification, disambiguation, and delete confirmation flows
@@ -94,6 +95,21 @@ curl -s -X POST http://127.0.0.1:8000/api/assistant/chat \
 ```
 
 Conversation state supports clarification, disambiguation, and delete confirmation via `conversation_id`. It also keeps recent history and the events just discussed, so follow-ups like "rename it" work. This state lives in memory, so restarting the API clears it.
+
+## General chat
+
+Open-ended conversation with the local model, separate from the calendar assistant: it never creates or changes events.
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/api/chat \
+  -H "X-API-Key: $LAIA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"message": "Explain what a vector database is in two sentences"}'
+```
+
+The response is `{"conversation_id": "chat_...", "reply": "..."}`. Send `conversation_id` back to continue the conversation. Set `"think": true` on a request to have the model reason before replying: better on hard questions, but roughly 10 times slower. The reasoning is never returned. If the model fails, the endpoint returns 502.
+
+Chat history is kept in memory, so restarting the API clears it.
 
 ### Optional CLI
 
@@ -197,6 +213,13 @@ the accompanying `*.summary.json`.
 | `CONVERSATION_TTL_MINUTES` | Pending clarification/confirmation TTL (default 15) |
 | `CONVERSATION_HISTORY_TTL_MINUTES` | Idle conversation history TTL (default 720) |
 | `LOG_LEVEL` | Default `INFO` |
+| `CHAT_MODEL` | Model for `/api/chat`; unset uses `OLLAMA_MODEL` |
+| `CHAT_TEMPERATURE` | Sampling temperature; unset uses the model's own default |
+| `CHAT_THINK` | Reason before replying by default (default `false`) |
+| `CHAT_MAX_TOKENS` | Output budget per reply, thinking included (default 4096) |
+| `CHAT_HISTORY_TURNS` | Stored turns sent with each message (default 20) |
+| `CHAT_HISTORY_TTL_MINUTES` | Idle chat history TTL (default 720) |
+| `CHAT_SYSTEM_PROMPT` | Replaces the default chat system prompt |
 
 ## Project layout
 

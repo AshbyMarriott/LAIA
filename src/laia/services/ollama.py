@@ -1,9 +1,12 @@
-"""Ollama HTTP client with structured JSON Schema output."""
+"""Ollama HTTP client: JSON Schema constrained output and streamed free-text chat."""
 
 from __future__ import annotations
 
+import json
 import logging
-from typing import Any, TypeVar
+from collections.abc import AsyncIterator, Sequence
+from dataclasses import dataclass
+from typing import Any, Literal, TypeVar
 
 import httpx
 from pydantic import BaseModel, ValidationError
@@ -17,6 +20,21 @@ T = TypeVar("T", bound=BaseModel)
 
 class OllamaError(Exception):
     """Raised when an Ollama request fails."""
+
+
+@dataclass(frozen=True)
+class ChatMessage:
+    role: Literal["system", "user", "assistant"]
+    content: str
+
+
+@dataclass(frozen=True)
+class ChatChunk:
+    """One streamed piece of a chat reply. Thinking arrives separately from content."""
+
+    content: str = ""
+    thinking: str = ""
+    done: bool = False
 
 
 class OllamaClient:
@@ -109,6 +127,60 @@ class OllamaClient:
         except ValidationError as exc:
             logger.warning("Ollama structured output failed validation: %s", content)
             raise OllamaError(f"Invalid structured output: {exc}") from exc
+
+    async def chat_stream(
+        self,
+        *,
+        messages: Sequence[ChatMessage],
+        model: str | None = None,
+        temperature: float | None = None,
+        think: bool = False,
+        num_predict: int = 4096,
+    ) -> AsyncIterator[ChatChunk]:
+        """Stream a free-text chat reply.
+
+        `think` is always sent: Ollama enables thinking by default for models that support it,
+        which costs time even though the trace is never part of `content`. A `temperature`
+        of None keeps the model's own default.
+        """
+        options: dict[str, Any] = {"num_predict": num_predict}
+        if temperature is not None:
+            options["temperature"] = temperature
+        payload = {
+            "model": model or self.model,
+            "stream": True,
+            "think": think,
+            "options": options,
+            "messages": [{"role": m.role, "content": m.content} for m in messages],
+        }
+        try:
+            async with self._client.stream("POST", "/api/chat", json=payload) as response:
+                if response.is_error:
+                    body = (await response.aread()).decode(errors="replace")
+                    raise OllamaError(f"Ollama chat failed: HTTP {response.status_code} {body}")
+                async for line in response.aiter_lines():
+                    if not line.strip():
+                        continue
+                    yield _parse_chat_line(line)
+        except httpx.HTTPError as exc:
+            raise OllamaError(f"Ollama request failed: {exc}") from exc
+
+
+def _parse_chat_line(line: str) -> ChatChunk:
+    try:
+        data = json.loads(line)
+    except json.JSONDecodeError as exc:
+        raise OllamaError(f"Ollama sent a malformed stream line: {line[:200]}") from exc
+    if not isinstance(data, dict):
+        raise OllamaError("Ollama sent a stream line that is not an object")
+    if data.get("error"):
+        raise OllamaError(f"Ollama chat failed: {data['error']}")
+    message = data.get("message") or {}
+    return ChatChunk(
+        content=message.get("content") or "",
+        thinking=message.get("thinking") or "",
+        done=bool(data.get("done")),
+    )
 
 
 def get_ollama_client(settings: Settings | None = None) -> OllamaClient:
