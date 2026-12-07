@@ -158,6 +158,22 @@ export LAIA_API_KEY=test-api-key
 PYTHONPATH=src pytest tests/ -v
 ```
 
+### All checks at once
+
+There is no CI. `scripts/check.sh` runs pytest, ruff, mypy, the mobile typecheck and both mock eval suites, then compares each count with `scripts/check_baseline.json`:
+
+```bash
+scripts/check.sh                    # about 30 seconds
+scripts/check.sh --real             # also real-model evals, on the GPU host (minutes)
+scripts/check.sh --update-baseline  # accept the measured counts as the new baseline
+```
+
+- **Exit status:** 0 when nothing is worse than the baseline, 1 on a regression, 2 when a check couldn't run.
+- **Saved output:** every tool's output, pytest's JUnit XML and a `summary.md` go to `local/check-results/<time>-<commit>/`, with `latest` pointing at the newest run.
+- **Test database:** pytest drops every table in it. The default is `laia_test` on port 5433, the `laia-test-postgres` container, which the script starts if it's stopped. Set `LAIA_TEST_DATABASE_URL` to use another; its name must contain `test`.
+- **Mobile typecheck:** skipped, with a note, when `mobile/node_modules` isn't installed. Use `npm ci` to install it, which never changes `package-lock.json`.
+- **Improvements:** when a count beats the baseline (a lint error fixed, say), run `--update-baseline` and commit the file, so the improvement can't slip back unnoticed.
+
 ## Evaluation
 
 Utterance sets:
