@@ -29,7 +29,7 @@ async def chat_client(model: FakeChatModel) -> AsyncIterator[AsyncClient]:
     store = InMemoryChatHistoryStore(ttl_minutes=10)
     app = create_app()
     app.dependency_overrides[get_chat_service] = lambda: ChatService(
-        model, store, ChatSettings(model="chat-model")
+        model, store, ChatSettings(_env_file=None, model="chat-model")
     )
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         yield client
@@ -71,7 +71,7 @@ async def test_reply_and_follow_up_share_history(
         json={"message": "what did I say?", "conversation_id": cid},
         headers=HEADERS,
     )
-    assert second.json() == {"conversation_id": cid, "reply": "You said hi."}
+    assert second.json() == {"conversation_id": cid, "reply": "You said hi.", "truncated": False}
     sent = [(m.role, m.content) for m in model.calls[1]["messages"]]
     assert sent[1:] == [("user", "hi"), ("assistant", "Hello!"), ("user", "what did I say?")]
 
@@ -91,3 +91,28 @@ async def test_model_failure_is_502(chat_client: AsyncClient, model: FakeChatMod
 
     assert response.status_code == 502
     assert "connection refused" not in response.text
+
+
+async def test_truncated_reply_is_200_and_flagged(
+    chat_client: AsyncClient, model: FakeChatModel
+) -> None:
+    model.enqueue("Partial ans", done_reason="length")
+
+    response = await chat_client.post("/api/chat", json={"message": "hi"}, headers=HEADERS)
+
+    assert response.status_code == 200
+    assert response.json()["reply"] == "Partial ans"
+    assert response.json()["truncated"] is True
+
+
+async def test_message_too_long_for_context_is_413(
+    chat_client: AsyncClient, model: FakeChatModel
+) -> None:
+    # Within the schema's 32,000 limit but over the default 4,096-token prompt budget.
+    response = await chat_client.post(
+        "/api/chat", json={"message": "m" * 20_000}, headers=HEADERS
+    )
+
+    assert response.status_code == 413
+    assert "characters fit" in response.json()["detail"]
+    assert model.calls == []

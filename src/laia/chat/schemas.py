@@ -19,3 +19,5 @@ class ChatRequest(BaseModel):
 class ChatResponse(BaseModel):
     conversation_id: str
     reply: str
+    # True when the reply hit the output limit (CHAT_MAX_TOKENS) and stops mid-way.
+    truncated: bool = False

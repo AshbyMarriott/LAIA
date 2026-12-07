@@ -30,11 +30,19 @@ class ChatMessage:
 
 @dataclass(frozen=True)
 class ChatChunk:
-    """One streamed piece of a chat reply. Thinking arrives separately from content."""
+    """One streamed piece of a chat reply. Thinking arrives separately from content.
+
+    The final chunk (`done`) also says why generation stopped: "stop" for a finished reply,
+    "length" when it hit `num_predict`. `prompt_tokens` counts only tokens Ollama evaluated,
+    so it is lower than the real prompt when Ollama reuses its cache from an earlier call.
+    """
 
     content: str = ""
     thinking: str = ""
     done: bool = False
+    done_reason: str | None = None
+    prompt_tokens: int | None = None
+    output_tokens: int | None = None
 
 
 class OllamaClient:
@@ -180,6 +188,9 @@ def _parse_chat_line(line: str) -> ChatChunk:
         content=message.get("content") or "",
         thinking=message.get("thinking") or "",
         done=bool(data.get("done")),
+        done_reason=data.get("done_reason"),
+        prompt_tokens=data.get("prompt_eval_count"),
+        output_tokens=data.get("eval_count"),
     )
 
 

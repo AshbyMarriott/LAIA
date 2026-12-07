@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from laia.chat.budget import ChatInputTooLong
 from laia.chat.config import ChatSettings
 from laia.chat.service import ChatCompleted, ChatDelta, ChatService, ChatStarted
 from laia.chat.store import InMemoryChatHistoryStore
@@ -15,7 +16,8 @@ def make_service(**settings) -> tuple[ChatService, FakeChatModel, InMemoryChatHi
     model = FakeChatModel()
     store = InMemoryChatHistoryStore(ttl_minutes=10)
     defaults = {"model": "chat-model", "system_prompt": "SYS"}
-    service = ChatService(model, store, ChatSettings(**(defaults | settings)))
+    # _env_file=None: the developer's .env must not change test results.
+    service = ChatService(model, store, ChatSettings(_env_file=None, **(defaults | settings)))
     return service, model, store
 
 
@@ -29,7 +31,7 @@ async def test_stream_yields_started_deltas_completed() -> None:
         ChatStarted("c1"),
         ChatDelta("Hel"),
         ChatDelta("lo "),
-        ChatCompleted("c1", "Hello"),
+        ChatCompleted("c1", "Hello", truncated=False),
     ]
 
 
@@ -162,4 +164,54 @@ async def test_abandoned_stream_records_nothing() -> None:
             break
     await stream.aclose()  # type: ignore[attr-defined]
 
+    assert await store.recent_turns("c1", 10) == []
+
+
+async def test_truncated_reply_is_returned_flagged_and_stored() -> None:
+    service, model, store = make_service()
+    model.enqueue("The answer is", done_reason="length")
+    model.enqueue("ok")
+
+    result = await service.reply("hi", "c1")
+
+    assert result == ChatCompleted("c1", "The answer is", truncated=True)
+    turns = await store.recent_turns("c1", 10)
+    assert [(t.content, t.truncated) for t in turns] == [("hi", False), ("The answer is", True)]
+    # The partial reply goes back to the model as context like any other.
+    await service.reply("go on", "c1")
+    assert model.calls[1]["messages"][2] == ChatMessage("assistant", "The answer is")
+
+
+async def test_empty_truncated_reply_still_fails() -> None:
+    service, model, store = make_service()
+    model.enqueue(ChatChunk(thinking="reasoning..."), done_reason="length")
+
+    with pytest.raises(OllamaError, match="CHAT_MAX_TOKENS"):
+        await service.reply("hi", "c1")
+    assert await store.recent_turns("c1", 10) == []
+
+
+async def test_history_is_trimmed_to_the_prompt_budget() -> None:
+    # 1124 of window, 100 for the reply: 1024 for the prompt.
+    service, model, _ = make_service(context_tokens=1124, max_tokens=100, history_turns=50)
+    long_reply = "r" * 1200  # about 408 tokens each
+    for _ in range(3):
+        model.enqueue(long_reply)
+        await service.reply("q", "c1")
+    model.enqueue("ok")
+
+    await service.reply("q", "c1")
+
+    sent = model.calls[-1]["messages"]
+    # Two exchanges fit; the oldest is dropped.
+    assert [m.role for m in sent] == ["system", "user", "assistant", "user", "assistant", "user"]
+
+
+async def test_message_too_long_fails_before_calling_the_model() -> None:
+    service, model, store = make_service(context_tokens=1124, max_tokens=100)
+
+    with pytest.raises(ChatInputTooLong):
+        await service.reply("m" * 5000, "c1")
+
+    assert model.calls == []
     assert await store.recent_turns("c1", 10) == []

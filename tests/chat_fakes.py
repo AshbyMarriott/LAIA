@@ -16,11 +16,14 @@ class FakeChatModel:
         self.replies: list[list[ChatChunk | Exception]] = []
         self.calls: list[dict[str, Any]] = []
 
-    def enqueue(self, *pieces: str | ChatChunk | Exception) -> None:
-        self.replies.append(
-            [ChatChunk(content=p) if isinstance(p, str) else p for p in pieces]
-            + [ChatChunk(done=True)]
-        )
+    def enqueue(
+        self, *pieces: str | ChatChunk | Exception, done_reason: str = "stop"
+    ) -> None:
+        """Script one reply. It ends with a done chunk unless the pieces include one."""
+        items = [ChatChunk(content=p) if isinstance(p, str) else p for p in pieces]
+        if not any(isinstance(i, ChatChunk) and i.done for i in items):
+            items.append(ChatChunk(done=True, done_reason=done_reason))
+        self.replies.append(items)
 
     async def chat_stream(
         self,

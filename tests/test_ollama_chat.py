@@ -65,7 +65,13 @@ async def test_keeps_thinking_separate_from_content() -> None:
                 {"message": {"role": "assistant", "content": "", "thinking": "hmm"}},
                 {"message": {"role": "assistant", "content": "Hel"}},
                 {"message": {"role": "assistant", "content": "lo"}},
-                {"message": {"role": "assistant", "content": ""}, "done": True},
+                {
+                    "message": {"role": "assistant", "content": ""},
+                    "done": True,
+                    "done_reason": "length",
+                    "prompt_eval_count": 42,
+                    "eval_count": 7,
+                },
             )
             + b"\n",  # blank lines are skipped
         )
@@ -75,6 +81,10 @@ async def test_keeps_thinking_separate_from_content() -> None:
     assert [c.thinking for c in chunks] == ["hmm", "", "", ""]
     assert "".join(c.content for c in chunks) == "Hello"
     assert chunks[-1].done is True
+    assert chunks[-1].done_reason == "length"
+    assert chunks[-1].prompt_tokens == 42
+    assert chunks[-1].output_tokens == 7
+    assert chunks[0].done_reason is None
 
 
 async def test_http_error_raises_with_body() -> None:

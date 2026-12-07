@@ -8,10 +8,13 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from laia.config import get_settings
+
+# The smallest prompt budget worth running with, after reserving max_tokens for the reply.
+MIN_PROMPT_TOKENS = 1024
 
 DEFAULT_SYSTEM_PROMPT = (
     "You are LAIA, a helpful assistant running locally on the user's own machine. "
@@ -26,6 +29,8 @@ class ChatSettings(BaseSettings):
         env_file_encoding="utf-8",
         env_ignore_empty=True,
         extra="ignore",
+        # .env holds every variable, LAIA_API_KEY included. Keep values out of error messages.
+        hide_input_in_errors=True,
     )
 
     # None means the calendar's OLLAMA_MODEL, so only one model needs to stay loaded.
@@ -33,12 +38,30 @@ class ChatSettings(BaseSettings):
     # None leaves sampling to the model's own defaults, as its publisher tuned them.
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     think: bool = False
-    # Thinking tokens count against this too, so it is much larger than structured calls use.
+    # Must match the Ollama server's OLLAMA_CONTEXT_LENGTH; Compose passes the same value to
+    # both. Chat doesn't send its own num_ctx, because a size that differs from the calendar's
+    # makes Ollama reload the model on every switch between them.
+    context_tokens: int = Field(default=8192, gt=0)
+    # Reply budget within the window. Thinking counts against it, so it is much larger than
+    # structured calls use. A reply that reaches it is cut off and flagged as truncated.
     max_tokens: int = Field(default=4096, gt=0)
     # Most recent stored turns sent to the model, user and assistant counted separately.
     history_turns: int = Field(default=20, ge=0)
     history_ttl_minutes: int = Field(default=720, gt=0)
     system_prompt: str = DEFAULT_SYSTEM_PROMPT
+
+    @model_validator(mode="after")
+    def _leave_room_for_the_prompt(self) -> ChatSettings:
+        if self.prompt_budget() < MIN_PROMPT_TOKENS:
+            raise ValueError(
+                f"CHAT_MAX_TOKENS ({self.max_tokens}) leaves less than {MIN_PROMPT_TOKENS} of "
+                f"CHAT_CONTEXT_TOKENS ({self.context_tokens}) for the prompt"
+            )
+        return self
+
+    def prompt_budget(self) -> int:
+        """Tokens available for system prompt, history and message."""
+        return self.context_tokens - self.max_tokens
 
     def resolved_model(self) -> str:
         return self.model or get_settings().ollama_model

@@ -24,6 +24,8 @@ MAX_STORED_TURNS = 200
 class ChatTurn:
     role: Literal["user", "assistant"]
     content: str
+    # An assistant reply cut off at CHAT_MAX_TOKENS. Kept, partial, rather than lost.
+    truncated: bool = False
 
 
 class ChatHistoryStore(Protocol):
@@ -32,7 +34,12 @@ class ChatHistoryStore(Protocol):
         ...
 
     async def append_exchange(
-        self, conversation_id: str, user_message: str, assistant_reply: str
+        self,
+        conversation_id: str,
+        user_message: str,
+        assistant_reply: str,
+        *,
+        truncated: bool = False,
     ) -> None:
         """Record one user message and its reply, creating the conversation if needed."""
         ...
@@ -74,7 +81,12 @@ class InMemoryChatHistoryStore:
             return list(conversation.turns[-limit:])
 
     async def append_exchange(
-        self, conversation_id: str, user_message: str, assistant_reply: str
+        self,
+        conversation_id: str,
+        user_message: str,
+        assistant_reply: str,
+        *,
+        truncated: bool = False,
     ) -> None:
         with self._lock:
             now = self._clock()
@@ -83,7 +95,9 @@ class InMemoryChatHistoryStore:
                 conversation_id, _Conversation(expires_at=0.0)
             )
             conversation.turns.append(ChatTurn(role="user", content=user_message))
-            conversation.turns.append(ChatTurn(role="assistant", content=assistant_reply))
+            conversation.turns.append(
+                ChatTurn(role="assistant", content=assistant_reply, truncated=truncated)
+            )
             del conversation.turns[: -self._max_stored_turns]
             conversation.expires_at = now + self._ttl_seconds
 

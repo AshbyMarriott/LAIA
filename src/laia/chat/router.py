@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from laia.api.auth import require_api_key
+from laia.chat.budget import ChatInputTooLong
 from laia.chat.config import get_chat_settings
 from laia.chat.schemas import ChatRequest, ChatResponse
 from laia.chat.service import ChatService
@@ -34,10 +35,21 @@ async def chat(
 ) -> ChatResponse:
     try:
         result = await service.reply(payload.message, payload.conversation_id, payload.think)
+    except ChatInputTooLong as exc:
+        raise HTTPException(
+            # Literal: the constant's name differs across the Starlette versions we allow.
+            status_code=413,
+            detail=(
+                "Message too long for the chat model's context window; "
+                f"about {exc.max_message_chars} characters fit."
+            ),
+        ) from exc
     except OllamaError as exc:
         logger.warning("chat_failed conversation_id=%s error=%s", payload.conversation_id, exc)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="The chat model failed to reply. Check /api/health/ollama.",
         ) from exc
-    return ChatResponse(conversation_id=result.conversation_id, reply=result.reply)
+    return ChatResponse(
+        conversation_id=result.conversation_id, reply=result.reply, truncated=result.truncated
+    )

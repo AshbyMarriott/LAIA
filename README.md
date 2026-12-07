@@ -107,7 +107,14 @@ curl -s -X POST http://127.0.0.1:8000/api/chat \
   -d '{"message": "Explain what a vector database is in two sentences"}'
 ```
 
-The response is `{"conversation_id": "chat_...", "reply": "..."}`. Send `conversation_id` back to continue the conversation. Set `"think": true` on a request to have the model reason before replying: better on hard questions, but roughly 10 times slower. The reasoning is never returned. If the model fails, the endpoint returns 502.
+The response is `{"conversation_id": "chat_...", "reply": "...", "truncated": false}`. Send `conversation_id` back to continue the conversation. Set `"think": true` on a request to have the model reason before replying: better on hard questions, but roughly 10 times slower. The reasoning is never returned.
+
+The prompt and the reply share the model's context window (`OLLAMA_CONTEXT_LENGTH`, 8192 tokens by default), with `CHAT_MAX_TOKENS` of it reserved for the reply:
+
+- Older history is left out when it doesn't fit, newest turns kept.
+- A message too long to fit on its own returns 413, saying about how many characters fit.
+- A reply that reaches `CHAT_MAX_TOKENS` stops mid-way. It is still returned, with `"truncated": true`, and kept in history.
+- If the model fails, the endpoint returns 502.
 
 Chat history is kept in memory, so restarting the API clears it.
 
@@ -217,6 +224,7 @@ the accompanying `*.summary.json`.
 | `CHAT_TEMPERATURE` | Sampling temperature; unset uses the model's own default |
 | `CHAT_THINK` | Reason before replying by default (default `false`) |
 | `CHAT_MAX_TOKENS` | Output budget per reply, thinking included (default 4096) |
+| `OLLAMA_CONTEXT_LENGTH` | Context window, set on Ollama and passed to chat as `CHAT_CONTEXT_TOKENS` (default 8192) |
 | `CHAT_HISTORY_TURNS` | Stored turns sent with each message (default 20) |
 | `CHAT_HISTORY_TTL_MINUTES` | Idle chat history TTL (default 720) |
 | `CHAT_SYSTEM_PROMPT` | Replaces the default chat system prompt |

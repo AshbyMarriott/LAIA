@@ -37,6 +37,7 @@ services:
       CHAT_TEMPERATURE: ${CHAT_TEMPERATURE:-}
       CHAT_THINK: ${CHAT_THINK:-}
       CHAT_MAX_TOKENS: ${CHAT_MAX_TOKENS:-}
+      CHAT_CONTEXT_TOKENS: ${OLLAMA_CONTEXT_LENGTH:-8192}
       CHAT_HISTORY_TURNS: ${CHAT_HISTORY_TURNS:-}
       CHAT_HISTORY_TTL_MINUTES: ${CHAT_HISTORY_TTL_MINUTES:-}
       CHAT_SYSTEM_PROMPT: ${CHAT_SYSTEM_PROMPT:-}
@@ -53,7 +54,8 @@ services:
     volumes:
       - ollama_data:/root/.ollama
     environment:
-      OLLAMA_CONTEXT_LENGTH: "8192"
+      # Also passed to the api as CHAT_CONTEXT_TOKENS, so chat budgets for the real window.
+      OLLAMA_CONTEXT_LENGTH: ${OLLAMA_CONTEXT_LENGTH:-8192}
     # Intentionally no host ports — Ollama has no auth.
     # GPU (Linux NVIDIA target):
     deploy:
