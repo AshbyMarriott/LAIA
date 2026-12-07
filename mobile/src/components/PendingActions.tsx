@@ -88,11 +88,15 @@ export function PendingActions({
   return null;
 }
 
-export function ThinkingIndicator() {
+export function ThinkingIndicator({
+  label = 'LAIA is thinking… this can take a few seconds',
+}: {
+  label?: string;
+}) {
   return (
     <View style={styles.thinking}>
       <ActivityIndicator color={colors.accent} size="small" />
-      <Text style={styles.thinkingText}>LAIA is thinking… this can take a few seconds</Text>
+      <Text style={styles.thinkingText}>{label}</Text>
     </View>
   );
 }

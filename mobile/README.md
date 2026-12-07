@@ -5,7 +5,8 @@ Expo (React Native) client for the self-hosted LAIA assistant. The phone is a th
 ## Features
 
 - **Setup** — host URL + API key, with connection test (`/healthz` + `/api/health/ollama`)
-- **Chat** — `POST /api/assistant/chat` with `conversation_id`, cancelable long requests
+- **Chat** — general conversation with the local model (`POST /api/chat`). A **Think** switch asks the model to reason before replying (slower). A reply cut off at the length limit gets a **Continue** button. **New chat** starts a fresh conversation.
+- **Assistant** — calendar requests in plain language (`POST /api/assistant/chat`) with `conversation_id`, cancelable long requests
 - **Pending UI** — confirmation (Yes/No), disambiguation (numbered choices), slot clarification
 - **Calendar** — read-only event list/search via `GET /api/events`
 - **Settings** — update or clear credentials (secure storage on device)
@@ -51,7 +52,8 @@ Credentials are stored with **expo-secure-store** on iOS/Android (Keychain/Keyst
 ## Project layout
 
 ```text
-app/                 Expo Router screens (setup, chat, calendar, settings)
+app/                 Expo Router screens (setup, chat, assistant, calendar, settings)
+src/features/chat/   General chat: screen and API types (app/(tabs)/chat.tsx only routes to it)
 src/api/             Typed HTTP client + error helpers
 src/storage/         Secure settings persistence
 src/context/         Settings + client provider

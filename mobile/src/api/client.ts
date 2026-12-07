@@ -124,6 +124,19 @@ export class LaiaClient {
     }
   }
 
+  /**
+   * POST JSON to an API path. For feature modules (src/features/*) that own their endpoint's
+   * types, so this shared client doesn't need a method per feature.
+   */
+  async post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
+    return this.request<T>(path, {
+      method: 'POST',
+      json: true,
+      body: JSON.stringify(body),
+      signal,
+    });
+  }
+
   async chat(body: ChatRequest, signal?: AbortSignal): Promise<ChatResponse> {
     return this.request<ChatResponse>('/api/assistant/chat', {
       method: 'POST',
