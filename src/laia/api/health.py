@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import APIRouter, Depends
 
 from laia.api.auth import require_api_key
@@ -11,7 +13,7 @@ router = APIRouter(prefix="/api/health", tags=["health"], dependencies=[Depends(
 
 
 @router.get("/ollama")
-async def ollama_health() -> dict:
+async def ollama_health() -> dict[str, Any]:
     client = get_ollama_client()
     try:
         return await client.health()

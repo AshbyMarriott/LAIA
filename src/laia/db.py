@@ -3,6 +3,7 @@
 from collections.abc import AsyncGenerator
 
 from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
@@ -16,7 +17,7 @@ class Base(DeclarativeBase):
     pass
 
 
-def _create_engine():
+def _create_engine() -> AsyncEngine:
     settings = get_settings()
     return create_async_engine(settings.database_url, echo=False, pool_pre_ping=True)
 

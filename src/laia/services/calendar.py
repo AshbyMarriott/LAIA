@@ -80,7 +80,7 @@ class CalendarService:
             filters.append(Event.start_at <= end)
 
         where = and_(*filters) if filters else None
-        count_stmt: Select[tuple[int]] = select(func.count()).select_from(Event)
+        count_stmt: Select[int] = select(func.count()).select_from(Event)
         ordering: tuple[Any, ...]
         if upcoming_first_at is None:
             ordering = (Event.start_at.asc(),)
@@ -92,7 +92,7 @@ class CalendarService:
                 case((is_upcoming, Event.start_at)).asc(),
                 Event.start_at.desc(),
             )
-        list_stmt: Select[tuple[Event]] = (
+        list_stmt: Select[Event] = (
             select(Event).order_by(*ordering).limit(limit).offset(offset)
         )
         if where is not None:

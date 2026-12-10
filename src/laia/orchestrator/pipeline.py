@@ -680,7 +680,7 @@ class Orchestrator:
         if command in {CommandName.NONE, CommandName.MULTI_INTENT, CommandName.UNCLEAR}:
             return await self._dispatch(state, text, command)
 
-        schema_map = {
+        schema_map: dict[CommandName, type[BaseModel]] = {
             CommandName.CREATE_EVENT: CreateEventSlots,
             CommandName.SEARCH_EVENTS: SearchEventsSlots,
             CommandName.GET_EVENT: GetEventSlots,

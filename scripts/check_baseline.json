@@ -1,5 +1,5 @@
 {
-  "_updated": "d9aa019 2026-12-06 (from the CLAUDE.md baseline; real evals measured at 407fdd6)",
+  "_updated": "0a37d1b-dirty 2026-12-10",
   "evals mock conversations.failed": 0,
   "evals mock conversations.silent_wrong_writes": 0,
   "evals mock full_suite.failed": 0,
@@ -9,7 +9,7 @@
   "evals real full_suite.failed": 0,
   "evals real full_suite.silent_wrong_writes": 0,
   "mobile typecheck.errors": 0,
-  "mypy.errors": 15,
+  "mypy.errors": 0,
   "pytest.failed": 0,
-  "ruff.errors": 3
+  "ruff.errors": 0
 }
