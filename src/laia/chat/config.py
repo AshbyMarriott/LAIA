@@ -16,9 +16,18 @@ from laia.config import get_settings
 # The smallest prompt budget worth running with, after reserving max_tokens for the reply.
 MIN_PROMPT_TOKENS = 1024
 
+# Placeholder in the system prompt, replaced with the model chat actually uses.
+MODEL_PLACEHOLDER = "{model}"
+
+# Adjacent literals: wrap the source anywhere, and the prompt holds exactly what is written,
+# with a newline only where "\n" says so.
 DEFAULT_SYSTEM_PROMPT = (
-    "You are LAIA, a helpful assistant running locally on the user's own machine. "
-    "Answer clearly and concisely. If you don't know something, say so rather than guessing."
+    "You are LAIA (Local AI Assistant), a helpful general chat assistant running locally "
+    "on the user's self-hosted LAIA app. Ollama runs your underlying model, {model}.\n"
+    "Answer clearly and concisely. You can use the messages visible in this conversation. "
+    "If you lack information, say so.\n"
+    "You have no tools in this mode. For requests to view or change calendar events, "
+    "direct the user to the app's Assistant tab."
 )
 
 
@@ -70,6 +79,11 @@ class ChatSettings(BaseSettings):
 
     def resolved_model(self) -> str:
         return self.model or get_settings().ollama_model
+
+    def rendered_system_prompt(self) -> str:
+        """The system prompt with {model} filled in. A plain replace, not str.format, so a
+        custom CHAT_SYSTEM_PROMPT may contain other braces."""
+        return self.system_prompt.replace(MODEL_PLACEHOLDER, self.resolved_model())
 
 
 @lru_cache

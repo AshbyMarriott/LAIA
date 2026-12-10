@@ -215,3 +215,33 @@ async def test_message_too_long_fails_before_calling_the_model() -> None:
 
     assert model.calls == []
     assert await store.recent_turns("c1", 10) == []
+
+
+async def test_system_prompt_names_the_model_in_use() -> None:
+    service, model, _ = make_service(model="qwen3.5:9b", system_prompt="Model: {model}.")
+    model.enqueue("ok")
+
+    await service.reply("hi", "c1")
+
+    assert model.calls[0]["messages"][0] == ChatMessage("system", "Model: qwen3.5:9b.")
+
+
+def test_system_prompt_model_falls_back_to_the_calendar_model() -> None:
+    from laia.config import get_settings
+
+    settings = ChatSettings(_env_file=None, model=None, system_prompt="{model}")
+
+    assert settings.rendered_system_prompt() == get_settings().ollama_model
+
+
+def test_system_prompt_keeps_other_braces() -> None:
+    settings = ChatSettings(_env_file=None, model="m", system_prompt='{model} replies {"a": 1}')
+
+    assert settings.rendered_system_prompt() == 'm replies {"a": 1}'
+
+
+def test_default_system_prompt_names_the_model() -> None:
+    prompt = ChatSettings(_env_file=None, model="m").rendered_system_prompt()
+
+    assert "underlying model, m.\n" in prompt
+    assert "{model}" not in prompt

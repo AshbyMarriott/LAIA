@@ -102,11 +102,10 @@ class ChatService:
         thinking: list[str] = []
         try:
             stored = await self._store.recent_turns(cid, self._settings.history_turns)
-            history = fit_history(
-                stored, self._settings.system_prompt, message, self._settings.prompt_budget()
-            )
+            system_prompt = self._settings.rendered_system_prompt()
+            history = fit_history(stored, system_prompt, message, self._settings.prompt_budget())
             messages = [
-                ChatMessage(role="system", content=self._settings.system_prompt),
+                ChatMessage(role="system", content=system_prompt),
                 *(ChatMessage(role=turn.role, content=turn.content) for turn in history),
                 ChatMessage(role="user", content=message),
             ]
