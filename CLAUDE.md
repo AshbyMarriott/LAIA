@@ -277,3 +277,10 @@ There is no CI, so run `scripts/check.sh` yourself. Errors outside this baseline
 - **Chat history in Postgres,** then RAG context added in the service before the model call.
 - **Reasoning stored with that history.** Keep each reply's thinking trace so the mobile chat can offer "View reasoning". Exclude it from the turns sent back to the model as context.
 - **Mobile chat:** copy a reply to the clipboard (needs `expo-clipboard`), and conversations saved on the device and synced from database history once that exists.
+- **Event reminders.** A notification as an option on each event, with a configurable amount of notice. The app schedules these on the phone (local notifications), so there is no push service and a free Apple ID is enough. This assumes events are only changed through the mobile app; changes from REST, Postman or the CLI reach the phone at its next sync.
+- **Notes, written from general chat.** Notes are searchable, and can be opened and edited in the app. Chat gets a notes tool; the calendar assistant stays calendar-only.
+  - The chat model only decides to call the tool. The call starts a separate flow of `structured()` calls that see the conversation history, and Pydantic validates the result before any write.
+  - Code writes the confirmation, so the reply can't claim a save that didn't happen.
+  - Notes are their own package with a service, used by both REST and chat. Chat still never imports from `laia.orchestrator`.
+  - Needed first: `chat_stream()` sends no `tools` and ignores tool calls, `ChatService.stream()` treats a reply with no text as a failure, and `structured()` caps output at 512 tokens, too few for a long note.
+- **Timezone codes on event times** (EDT, CDT), in assistant replies (`format_event_label`) and the Calendar tab (`EventRow.tsx`). The model sees these labels and may copy a code into its `timezone` slot, where `EDT` and `CDT` are invalid. Map US codes to IANA names first, then run real evals.
