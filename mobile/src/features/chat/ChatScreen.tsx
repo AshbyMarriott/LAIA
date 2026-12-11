@@ -26,6 +26,7 @@ import { useSettings } from '@/src/context/SettingsContext';
 import { colors } from '@/src/theme/colors';
 
 import { sendGeneralChat } from './api';
+import { MarkdownReply } from './MarkdownReply';
 
 interface Message extends ChatMessage {
   truncated?: boolean;
@@ -155,7 +156,9 @@ export function ChatScreen() {
         keyExtractor={(item) => item.id}
         renderItem={({ item }) => (
           <View>
-            <MessageBubble message={item} />
+            <MessageBubble message={item}>
+              {item.role === 'assistant' ? <MarkdownReply text={item.text} /> : null}
+            </MessageBubble>
             {item.truncated ? (
               <View style={styles.truncatedRow}>
                 <Text style={styles.truncatedText}>Cut off at the reply length limit</Text>

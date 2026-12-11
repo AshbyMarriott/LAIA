@@ -20,7 +20,7 @@ The Compose stack (`postgres`, `api`, `ollama`) is written for a host with an NV
 - **Windows:** work inside WSL2, with the checkout in the WSL filesystem. The scripts need bash and symlinks. Install the NVIDIA driver on Windows, not inside WSL.
 - **macOS:** name the services when starting the stack. A bare `docker compose up` also starts `ollama`, whose NVIDIA device reservation fails there.
 - **Reaching the API from a phone:** the API port binds to `API_BIND_ADDRESS`, default `127.0.0.1`. Set it in `.env` to the host's Tailscale or WireGuard address. Never commit a real address.
-- **Mobile development** can happen on a different machine from the API host; the app only needs a URL that reaches the API. The iOS simulator needs a Mac. Use `npm ci` unless you mean to change dependencies, so `mobile/package-lock.json` doesn't change by accident.
+- **Mobile development** can happen on a different machine from the API host; the app only needs a URL that reaches the API. iOS builds need a Mac with Xcode. Use `npm ci` unless you mean to change dependencies, so `mobile/package-lock.json` doesn't change by accident.
 
 ## Commands
 
@@ -89,8 +89,9 @@ docker compose run --rm --build --no-deps evals
 # On macOS, add: postgres api
 docker compose up --build -d
 
-# Mobile dev server
-cd mobile && npm ci && npm start
+# Mobile: install a standalone build on a connected phone (or android:release).
+# `npm run ios` / `npm run android` make a debug build and start the dev server
+cd mobile && npm ci && npm run ios:release
 ```
 
 ## Destructive commands
@@ -233,7 +234,10 @@ A self-contained feature package, the pattern for new features. It shares only i
 - **Mobile types are hand-written.** When a response schema changes, update `mobile/src/api/types.ts` too. Chat's types live in `mobile/src/features/chat/api.ts` and mirror `src/laia/chat/schemas.py`.
 - **Mobile features go in `mobile/src/features/<name>/`,** like `chat/`, with a one-line route file in `app/`. They share the client, theme and components in `src/` but not each other's code. The **Chat** tab is general chat; the calendar assistant is the **Assistant** tab (`app/(tabs)/assistant.tsx`).
 - **Cancelling a chat on the phone doesn't stop the server.** A non-streaming request runs to completion and its exchange still lands in history. The screen says so.
-- **Expo Go limits SDK upgrades.** The app must stay on an SDK that the store version of Expo Go supports; this has already forced a downgrade once.
+- **The app needs its own build, not Expo Go.** `react-native-enriched-markdown` has native code. `mobile/ios` and `mobile/android` are generated and gitignored, so make native changes in `app.json`. SDK upgrades no longer depend on the store version of Expo Go, but check the library's React Native compatibility table first.
+- **Chat replies are untrusted Markdown.** `MarkdownReply.tsx` never loads images, since a reply could use one to make the phone contact any server, and opens only `http`, `https` and `mailto` links. Image blocking works only with `flavor="github"`; keep it.
+- **Markdown extras are off in `package.json`** (`enriched-markdown`: code highlighting, math, video). Turning one on makes `npm install` download native assets and needs a rebuild. Math also needs `latexMath` in `MarkdownReply.tsx`.
+- **Standalone builds block plain HTTP by default.** `app.json` lists the allowed iOS ranges under `NSExceptionDomains` and sets `usesCleartextTraffic` for Android. Without these the app can't reach the API over Tailscale.
 
 ## Testing conventions
 
@@ -272,4 +276,4 @@ There is no CI, so run `scripts/check.sh` yourself. Errors outside this baseline
 
 - **Chat history in Postgres,** then RAG context added in the service before the model call.
 - **Reasoning stored with that history.** Keep each reply's thinking trace so the mobile chat can offer "View reasoning". Exclude it from the turns sent back to the model as context.
-- **Mobile chat:** copy a reply to the clipboard (needs `expo-clipboard`), Markdown rendering (replies show raw `**bold**` for now), and conversations saved on the device and synced from database history once that exists.
+- **Mobile chat:** copy a reply to the clipboard (needs `expo-clipboard`), and conversations saved on the device and synced from database history once that exists.

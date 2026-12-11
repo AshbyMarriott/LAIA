@@ -5,7 +5,7 @@ Expo (React Native) client for the self-hosted LAIA assistant. The phone is a th
 ## Features
 
 - **Setup** — host URL + API key, with connection test (`/healthz` + `/api/health/ollama`)
-- **Chat** — general conversation with the local model (`POST /api/chat`). A **Think** switch asks the model to reason before replying (slower). A reply cut off at the length limit gets a **Continue** button. **New chat** starts a fresh conversation.
+- **Chat** — general conversation with the local model (`POST /api/chat`). A **Think** switch asks the model to reason before replying (slower). Replies are shown as Markdown; images in them are never loaded. A reply cut off at the length limit gets a **Continue** button. **New chat** starts a fresh conversation.
 - **Assistant** — calendar requests in plain language (`POST /api/assistant/chat`) with `conversation_id`, cancelable long requests
 - **Pending UI** — confirmation (Yes/No), disambiguation (numbered choices), slot clarification
 - **Calendar** — read-only event list/search via `GET /api/events`
@@ -15,8 +15,8 @@ Expo (React Native) client for the self-hosted LAIA assistant. The phone is a th
 
 1. LAIA API running and reachable on your Tailscale/WireGuard network
 2. Phone and host on the same tailnet (for a physical device)
-3. Node.js 20+ and npm
-4. **Expo Go from the App Store** (this app targets **Expo SDK 58**, which matches the current store Expo Go)
+3. Node.js 22.13+ and npm
+4. Xcode on a Mac for iPhone, or the Android SDK for Android
 
 > The Compose stack may bind the API to `127.0.0.1:8000` on the host. From another device you typically need to publish/bind the API on the Tailscale interface (or use Tailscale Serve / a reverse proxy).
 >
@@ -24,21 +24,57 @@ Expo (React Native) client for the self-hosted LAIA assistant. The phone is a th
 >
 > **iOS Simulator:** `http://127.0.0.1:8000` works only if the API runs on the same Mac. For a remote LAIA host, use its Tailscale IP/hostname.
 
-## Run
+## Build and install
+
+The app has its own native build because replies in **Chat** are rendered as Markdown by a native library. **It doesn't run in Expo Go.** `expo run` generates the `ios/` and `android/` folders, which are gitignored; change `app.json` instead of editing them.
 
 ```bash
 cd mobile
-npm install
-npm start
+npm ci
 ```
 
-Then open in Expo Go (iOS/Android) or press `w` for web.
+### iPhone (needs a Mac with Xcode)
+
+Connect the iPhone by cable, turn on Developer Mode on it, and sign in to Xcode with your Apple ID. Then:
 
 ```bash
-npm run ios      # macOS + Xcode
-npm run android  # Android emulator/device
+npm run ios:release   # asks which device, then builds and installs
+```
+
+- **Signing:** a free Apple ID works, but the app stops opening after 7 days until you build it again. A paid developer account lasts a year.
+- **Bundle identifier:** if Xcode says `local.laia.mobile` isn't available, set your own `ios.bundleIdentifier` in `app.json`.
+
+### Android (needs the Android SDK and a JDK)
+
+Connect a phone with USB debugging on, or start an emulator. Then:
+
+```bash
+npm run android:release
+```
+
+The APK is signed with the template's public debug key. That's fine for your own phone, but use your own keystore before giving the app to anyone else.
+
+A release build contains its JavaScript, so it runs without the dev server. Run the command again to update the app.
+
+## Develop
+
+A debug build reloads as you edit, and needs the dev server running:
+
+```bash
+npm run ios       # debug build, then starts the dev server
+npm run android
+npm start         # dev server only, once a debug build is installed
 npm run web
 ```
+
+Rebuild after changing native dependencies or `app.json`. If the native folders are out of date, regenerate them with `npx expo prebuild --clean`.
+
+## Plain HTTP
+
+The API is served over plain HTTP, and the VPN encrypts it. Standalone builds block plain HTTP unless `app.json` allows it:
+
+- **iOS** allows Tailscale addresses (`100.64.0.0/10`), `*.ts.net` names, private network ranges and `.local` names. For any other host, add it to `NSExceptionDomains` or use HTTPS. Address ranges need iOS 17 or later.
+- **Android** has no setting for address ranges, so plain HTTP is allowed to every host (`usesCleartextTraffic`). Only enter a plain `http://` URL for a host on your VPN or local network.
 
 ## Configure in the app
 
@@ -53,7 +89,7 @@ Credentials are stored with **expo-secure-store** on iOS/Android (Keychain/Keyst
 
 ```text
 app/                 Expo Router screens (setup, chat, assistant, calendar, settings)
-src/features/chat/   General chat: screen and API types (app/(tabs)/chat.tsx only routes to it)
+src/features/chat/   General chat: screen, Markdown replies and API types (app/(tabs)/chat.tsx only routes to it)
 src/api/             Typed HTTP client + error helpers
 src/storage/         Secure settings persistence
 src/context/         Settings + client provider
