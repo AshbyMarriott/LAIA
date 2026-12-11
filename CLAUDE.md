@@ -29,7 +29,8 @@ Run from the repo root. Commands are the same on every platform unless noted.
 ### Setup
 
 ```bash
-# Python 3.12, to match Docker. Tools live in .venv/bin
+# Python 3.12, to match Docker. Tools live in .venv/bin. Newer versions work but add
+# pytest deprecation warnings (seen on 3.14)
 python3.12 -m venv .venv
 .venv/bin/pip install -r requirements-dev.txt
 
@@ -247,7 +248,8 @@ A self-contained feature package, the pattern for new features. It shares only i
 - Python 3.12 target, full type hints, async SQLAlchemy 2.0, Pydantic v2.
 - Ruff with line length 100. `pipeline.py`, `prompts.py`, `api/events.py`, tests and evals are exempt from E501.
 - Dependencies live in `requirements*.txt`. `pyproject.toml` has `dependencies = []`, so `pip install .` alone won't install them.
-- The default model is `qwen2.5:7b` with the `two_call` pipeline. `OLLAMA_MODEL` in `.env` overrides it, so record which model produced any real eval result.
+- The default model is `qwen2.5:7b`. `OLLAMA_MODEL` in `.env` overrides it, so record which model produced any real eval result.
+- The API always uses the `two_call` pipeline. `single_call` is reachable only from the eval harness (`evals/MODEL_BAKEOFF.md`).
 
 ## Baseline (2026-12-10)
 
@@ -271,9 +273,3 @@ There is no CI, so run `scripts/check.sh` yourself. Errors outside this baseline
 - **Chat history in Postgres,** then RAG context added in the service before the model call.
 - **Reasoning stored with that history.** Keep each reply's thinking trace so the mobile chat can offer "View reasoning". Exclude it from the turns sent back to the model as context.
 - **Mobile chat:** copy a reply to the clipboard (needs `expo-clipboard`), Markdown rendering (replies show raw `**bold**` for now), and conversations saved on the device and synced from database history once that exists.
-
-## Known doc and setup drift
-
-- `README.md` says to uncomment the GPU block in `docker-compose.yml`, but it is already active. To run the `ollama` service without an NVIDIA GPU, remove the block.
-- `evals/MODEL_BAKEOFF.md` says `--pipeline single_call` isn't wired and calls its schema a discriminated union. The path is implemented in `_handle_single_call` and reachable from the harness, and the schema is `command` plus a free-form `args` dict. The API always uses `two_call`.
-- A `.venv` on a Python newer than 3.12 works but adds pytest deprecation warnings (seen on 3.14).

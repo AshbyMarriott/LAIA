@@ -31,26 +31,30 @@ curl -s http://127.0.0.1:8000/healthz
 curl -s -H "X-API-Key: $LAIA_API_KEY" http://127.0.0.1:8000/api/health/ollama
 ```
 
-API binds to `127.0.0.1:8000` only. Ollama is reachable by the API on the Docker network and is **not** published on the host.
+The API binds to `127.0.0.1:8000` by default. To reach it from another device, set `API_BIND_ADDRESS` in `.env`, for example to the host's Tailscale address. Ollama is reachable by the API on the Docker network and is **not** published on the host.
 
-### Enable GPU for Ollama
+### GPU for Ollama
 
-Uncomment the `deploy.resources.reservations.devices` block under `ollama` in `docker-compose.yml` (NVIDIA).
+The `ollama` service reserves one NVIDIA GPU by default. On a Linux host without one, remove the `deploy` block under `ollama` in `docker-compose.yml`, or the service won't start. On a Mac, use the setup below instead.
 
 ## macOS / API-only
 
-Docker Desktop on Mac will not use the NVIDIA GPU target.
+Containers on a Mac can't use its GPU, so run only the API and Postgres in Compose.
 
-Recommended workflow:
+1. Install Ollama natively and run `ollama pull qwen2.5:7b`, or point at a remote GPU host.
+2. Set in `.env`:
 
-1. Run API + Postgres via Compose (you can stop the `ollama` service).
-2. Install Ollama natively on Mac, or point at a remote Linux GPU host.
-3. Set in `.env`:
+   ```bash
+   OLLAMA_BASE_URL=http://host.docker.internal:11434
+   OLLAMA_MODEL=qwen2.5:7b
+   ```
 
-```bash
-OLLAMA_BASE_URL=http://host.docker.internal:11434
-OLLAMA_MODEL=qwen2.5:7b
-```
+3. Set the context length on native Ollama to match `OLLAMA_CONTEXT_LENGTH` (16384 by default). Compose can't set it there.
+4. Start the two services by name. A bare `docker compose up` also starts `ollama`, which needs an NVIDIA GPU:
+
+   ```bash
+   docker compose up --build -d postgres api
+   ```
 
 ## Authentication
 
