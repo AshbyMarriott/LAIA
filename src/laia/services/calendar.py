@@ -80,7 +80,7 @@ class CalendarService:
             filters.append(Event.start_at <= end)
 
         where = and_(*filters) if filters else None
-        count_stmt: Select[tuple[int]] = select(func.count()).select_from(Event)
+        count_stmt: Select[int] = select(func.count()).select_from(Event)
         ordering: tuple[Any, ...]
         if upcoming_first_at is None:
             ordering = (Event.start_at.asc(),)
@@ -92,7 +92,7 @@ class CalendarService:
                 case((is_upcoming, Event.start_at)).asc(),
                 Event.start_at.desc(),
             )
-        list_stmt: Select[tuple[Event]] = (
+        list_stmt: Select[Event] = (
             select(Event).order_by(*ordering).limit(limit).offset(offset)
         )
         if where is not None:
@@ -161,9 +161,10 @@ class CalendarService:
         local_start = start_at.astimezone(tz) if start_at.tzinfo else start_at.replace(tzinfo=tz)
         local_end = end_at.astimezone(tz) if end_at.tzinfo else end_at.replace(tzinfo=tz)
         day_start = datetime.combine(local_start.date(), time.min, tzinfo=tz)
-        # Exclusive next-midnight end: if already midnight after start, keep it (resolve_event_bounds
-        # and some clients pass an exclusive boundary). Otherwise treat end's calendar day as
-        # inclusive and advance to the following midnight.
+        # Exclusive next-midnight end: if already midnight after start,
+        #  keep it (resolve_event_bounds and some clients pass an
+        #  exclusive boundary). Otherwise treat end's calendar day as inclusive
+        #  and advance to the following midnight.
         if local_end.time() == time.min and local_end > day_start:
             day_end = local_end
         else:

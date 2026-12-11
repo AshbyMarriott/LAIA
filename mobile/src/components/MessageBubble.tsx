@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
 import { colors } from '@/src/theme/colors';
@@ -9,7 +10,13 @@ export interface ChatMessage {
   actionCommand?: string | null;
 }
 
-export function MessageBubble({ message }: { message: ChatMessage }) {
+interface Props {
+  message: ChatMessage;
+  /** Shown in place of the plain text, e.g. a formatted reply. */
+  children?: ReactNode;
+}
+
+export function MessageBubble({ message, children }: Props) {
   const isUser = message.role === 'user';
   const isSystem = message.role === 'system';
 
@@ -28,7 +35,9 @@ export function MessageBubble({ message }: { message: ChatMessage }) {
           isSystem && styles.systemBubble,
         ]}
       >
-        <Text style={[styles.text, isSystem && styles.systemText]}>{message.text}</Text>
+        {children ?? (
+          <Text style={[styles.text, isSystem && styles.systemText]}>{message.text}</Text>
+        )}
         {message.actionCommand ? (
           <Text style={styles.meta}>action: {message.actionCommand}</Text>
         ) : null}

@@ -8,8 +8,9 @@ Create Date: 2026-07-09
 from collections.abc import Sequence
 
 import sqlalchemy as sa
-from alembic import op
 from sqlalchemy.dialects import postgresql
+
+from alembic import op
 
 revision: str = "001_create_events"
 down_revision: str | None = None

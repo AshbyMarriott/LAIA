@@ -7,6 +7,7 @@ LAIA (Local AI Assistant) is a self-hosted assistant that runs on a desktop mach
 - Docker Compose stack: `api`, `postgres`, `ollama`
 - Calendar REST CRUD (`/api/events`)
 - Natural-language assistant (`POST /api/assistant/chat`)
+- General chat with the local model (`POST /api/chat`)
 - Structured LLM outputs validated with Pydantic
 - Deterministic relative-date resolution in Python
 - Clarification, disambiguation, and delete confirmation flows
@@ -30,26 +31,30 @@ curl -s http://127.0.0.1:8000/healthz
 curl -s -H "X-API-Key: $LAIA_API_KEY" http://127.0.0.1:8000/api/health/ollama
 ```
 
-API binds to `127.0.0.1:8000` only. Ollama is reachable by the API on the Docker network and is **not** published on the host.
+The API binds to `127.0.0.1:8000` by default. To reach it from another device, set `API_BIND_ADDRESS` in `.env`, for example to the host's Tailscale address. Ollama is reachable by the API on the Docker network and is **not** published on the host.
 
-### Enable GPU for Ollama
+### GPU for Ollama
 
-Uncomment the `deploy.resources.reservations.devices` block under `ollama` in `docker-compose.yml` (NVIDIA).
+The `ollama` service reserves one NVIDIA GPU by default. On a Linux host without one, remove the `deploy` block under `ollama` in `docker-compose.yml`, or the service won't start. On a Mac, use the setup below instead.
 
 ## macOS / API-only
 
-Docker Desktop on Mac will not use the NVIDIA GPU target.
+Containers on a Mac can't use its GPU, so run only the API and Postgres in Compose.
 
-Recommended workflow:
+1. Install Ollama natively and run `ollama pull qwen2.5:7b`, or point at a remote GPU host.
+2. Set in `.env`:
 
-1. Run API + Postgres via Compose (you can stop the `ollama` service).
-2. Install Ollama natively on Mac, or point at a remote Linux GPU host.
-3. Set in `.env`:
+   ```bash
+   OLLAMA_BASE_URL=http://host.docker.internal:11434
+   OLLAMA_MODEL=qwen2.5:7b
+   ```
 
-```bash
-OLLAMA_BASE_URL=http://host.docker.internal:11434
-OLLAMA_MODEL=qwen2.5:7b
-```
+3. Set the context length on native Ollama to match `OLLAMA_CONTEXT_LENGTH` (16384 by default). Compose can't set it there.
+4. Start the two services by name. A bare `docker compose up` also starts `ollama`, which needs an NVIDIA GPU:
+
+   ```bash
+   docker compose up --build -d postgres api
+   ```
 
 ## Authentication
 
@@ -95,6 +100,47 @@ curl -s -X POST http://127.0.0.1:8000/api/assistant/chat \
 
 Conversation state supports clarification, disambiguation, and delete confirmation via `conversation_id`. It also keeps recent history and the events just discussed, so follow-ups like "rename it" work. This state lives in memory, so restarting the API clears it.
 
+## General chat
+
+Open-ended conversation with the local model, separate from the calendar assistant: it never creates or changes events.
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/api/chat \
+  -H "X-API-Key: $LAIA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"message": "Explain what a vector database is in two sentences"}'
+```
+
+The response is `{"conversation_id": "chat_...", "reply": "...", "truncated": false}`. Send `conversation_id` back to continue the conversation. Set `"think": true` on a request to have the model reason before replying: better on hard questions, but roughly 10 times slower. The reasoning is never returned.
+
+The prompt and the reply share the model's context window (`OLLAMA_CONTEXT_LENGTH`, 16384 tokens by default), with `CHAT_MAX_TOKENS` of it reserved for the reply:
+
+- Older history is left out when it doesn't fit, newest turns kept.
+- A message too long to fit on its own returns 413, saying about how many characters fit.
+- A reply that reaches `CHAT_MAX_TOKENS` stops mid-way. It is still returned, with `"truncated": true`, and kept in history.
+- If the model fails, the endpoint returns 502.
+
+Chat history is kept in memory, so restarting the API clears it.
+
+### Chat debug log
+
+For diagnosing replies and tuning prompts, set `CHAT_DEBUG_LOG=true`. Each chat request then adds one JSON line to `local/logs/chat/chat-YYYY-MM-DD.jsonl`, failed and abandoned requests included. A line holds the exact prompt sent to the model after history trimming, the reply, the model's reasoning, token counts, latency and the outcome.
+
+The files contain everything said in chat, so the log is off by default, and `local/` is gitignored. Compose mounts `./local/logs` into the API container. Create the folder as your own user before starting, or Docker creates it owned by root:
+
+```bash
+mkdir -p local/logs/chat
+```
+
+The log files themselves are owned by root, but you can delete them because you own the folder. Read them with the reader script, which needs only `python3`:
+
+```bash
+python3 scripts/chat_log.py --list              # conversations in the newest file
+python3 scripts/chat_log.py -c chat_4a37        # one conversation, reasoning included
+python3 scripts/chat_log.py -c chat_4a37 --prompt   # plus the exact prompt each time
+python3 scripts/chat_log.py --all --failures    # requests that didn't complete
+```
+
 ### Optional CLI
 
 ```bash
@@ -115,6 +161,22 @@ export DATABASE_URL=postgresql+asyncpg://laia:laia@localhost:5432/laia_test
 export LAIA_API_KEY=test-api-key
 PYTHONPATH=src pytest tests/ -v
 ```
+
+### All checks at once
+
+There is no CI. `scripts/check.sh` runs pytest, ruff, mypy, the mobile typecheck and both mock eval suites, then compares each count with `scripts/check_baseline.json`:
+
+```bash
+scripts/check.sh                    # about 30 seconds
+scripts/check.sh --real             # also real-model evals, on the GPU host (minutes)
+scripts/check.sh --update-baseline  # accept the measured counts as the new baseline
+```
+
+- **Exit status:** 0 when nothing is worse than the baseline, 1 on a regression, 2 when a check couldn't run.
+- **Saved output:** every tool's output, pytest's JUnit XML and a `summary.md` go to `local/check-results/<time>-<commit>/`, with `latest` pointing at the newest run.
+- **Test database:** pytest drops every table in it. The default is `laia_test` on port 5433, the `laia-test-postgres` container, which the script starts if it's stopped. Set `LAIA_TEST_DATABASE_URL` to use another; its name must contain `test`.
+- **Mobile typecheck:** skipped, with a note, when `mobile/node_modules` isn't installed. Use `npm ci` to install it, which never changes `package-lock.json`.
+- **Improvements:** when a count beats the baseline (a lint error fixed, say), run `--update-baseline` and commit the file, so the improvement can't slip back unnoticed.
 
 ## Evaluation
 
@@ -197,6 +259,15 @@ the accompanying `*.summary.json`.
 | `CONVERSATION_TTL_MINUTES` | Pending clarification/confirmation TTL (default 15) |
 | `CONVERSATION_HISTORY_TTL_MINUTES` | Idle conversation history TTL (default 720) |
 | `LOG_LEVEL` | Default `INFO` |
+| `CHAT_MODEL` | Model for `/api/chat`; unset uses `OLLAMA_MODEL` |
+| `CHAT_TEMPERATURE` | Sampling temperature; unset uses the model's own default |
+| `CHAT_THINK` | Reason before replying by default (default `false`) |
+| `CHAT_MAX_TOKENS` | Output budget per reply, thinking included (default 4096) |
+| `OLLAMA_CONTEXT_LENGTH` | Context window, set on Ollama and passed to chat as `CHAT_CONTEXT_TOKENS` (default 16384) |
+| `CHAT_HISTORY_TURNS` | Stored turns sent with each message (default 20) |
+| `CHAT_HISTORY_TTL_MINUTES` | Idle chat history TTL (default 720) |
+| `CHAT_SYSTEM_PROMPT` | Replaces the default chat system prompt |
+| `CHAT_DEBUG_LOG` | Write full chat requests to `local/logs/chat` (default `false`) |
 
 ## Project layout
 

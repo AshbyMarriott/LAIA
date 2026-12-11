@@ -38,6 +38,14 @@ export default function TabLayout() {
         options={{
           title: 'Chat',
           tabBarLabel: ({ focused }) => <TabLabel label="Chat" focused={focused} />,
+          tabBarIcon: ({ color }) => <TabMark mark="✦" color={String(color)} />,
+        }}
+      />
+      <Tabs.Screen
+        name="assistant"
+        options={{
+          title: 'Assistant',
+          tabBarLabel: ({ focused }) => <TabLabel label="Assistant" focused={focused} />,
           tabBarIcon: ({ color }) => <TabMark mark="◎" color={String(color)} />,
         }}
       />

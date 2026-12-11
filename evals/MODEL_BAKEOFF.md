@@ -14,12 +14,13 @@ docker compose exec ollama ollama pull llama3.1:8b
 
 ## Run create/search eval (≥50 utterances)
 
-```bash
-export DATABASE_URL=postgresql+asyncpg://laia:laia@localhost:5432/laia_test
-export OLLAMA_BASE_URL=http://127.0.0.1:11434   # only if you temporarily publish Ollama for host-side eval
-# Preferred: run harness inside the api container so it uses http://ollama:11434
+Use the `evals` Compose service, which reaches Ollama on the Docker network. The harness drops every table in its database, so the service has its own, `laia_evals`.
 
-PYTHONPATH=src python -m evals.harness.run \
+```bash
+# Once
+docker compose exec postgres createdb -U laia laia_evals
+
+docker compose run --rm --build evals \
   --utterances evals/utterances/phase3_create_search.json \
   --pipeline two_call \
   --model qwen2.5:7b
@@ -29,9 +30,18 @@ Repeat with `--model llama3.1:8b` (and optionally `qwen2.5:14b`).
 
 ## Single-call benchmark
 
-The discriminated-union schema lives in `src/laia/schemas/single_call.py`.
-Use `--pipeline single_call` once the single-call orchestrator path is wired for bakeoff runs.
-Default production path remains **two_call** until evidence shows single-call matches accuracy with better latency.
+The single-call pipeline classifies the message and fills its slots in one model call, instead of two. To compare it, run the same suite with `--pipeline single_call`:
+
+```bash
+docker compose run --rm --build evals \
+  --utterances evals/utterances/phase3_create_search.json \
+  --pipeline single_call \
+  --model qwen2.5:7b
+```
+
+The schema, `SingleCallResult` in `src/laia/schemas/single_call.py`, is a `command` plus a free-form `args` object. `Orchestrator._handle_single_call` validates `args` against that command's slot model before acting.
+
+Only the eval harness can select this pipeline. The API always uses **two_call**, until evidence shows single-call matches its accuracy with better latency.
 
 ## Decision record
 

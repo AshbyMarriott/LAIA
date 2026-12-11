@@ -507,6 +507,8 @@ def resolve_range(
         else None
     )
 
+    start: datetime | None
+    end: datetime | None
     if start_period and end_period:
         start, end = start_period[0], end_period[1]
     elif start_period and not end_date_expression:
