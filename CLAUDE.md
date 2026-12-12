@@ -274,13 +274,41 @@ There is no CI, so run `scripts/check.sh` yourself. Errors outside this baseline
 
 ## Planned work
 
-- **Chat history in Postgres,** then RAG context added in the service before the model call.
-- **Reasoning stored with that history.** Keep each reply's thinking trace so the mobile chat can offer "View reasoning". Exclude it from the turns sent back to the model as context.
-- **Mobile chat:** copy a reply to the clipboard (needs `expo-clipboard`), and conversations saved on the device and synced from database history once that exists.
-- **Event reminders.** A notification as an option on each event, with a configurable amount of notice. The app schedules these on the phone (local notifications), so there is no push service and a free Apple ID is enough. This assumes events are only changed through the mobile app; changes from REST, Postman or the CLI reach the phone at its next sync.
-- **Notes, written from general chat.** Notes are searchable, and can be opened and edited in the app. Chat gets a notes tool; the calendar assistant stays calendar-only.
-  - The chat model only decides to call the tool. The call starts a separate flow of `structured()` calls that see the conversation history, and Pydantic validates the result before any write.
-  - Code writes the confirmation, so the reply can't claim a save that didn't happen.
-  - Notes are their own package with a service, used by both REST and chat. Chat still never imports from `laia.orchestrator`.
-  - Needed first: `chat_stream()` sends no `tools` and ignores tool calls, `ChatService.stream()` treats a reply with no text as a failure, and `structured()` caps output at 512 tokens, too few for a long note.
+Build in this order:
+
+1. **Event reminders and a morning summary,** as local notifications the app schedules on the phone. There is no push service, and a free Apple ID is enough.
+   - The server stores each event's reminder setting. The default is 30 minutes before a timed event, and 12:00 pm the day before an all-day event. The amount of notice can be changed or the reminder turned off. Events that already exist get the same defaults in the migration.
+   - Tapping an event in the Calendar tab, read-only until then, offers setting its reminder and deleting it. Delete asks for confirmation first.
+   - The morning summary gives the number of events that day, and the first one with its time and its location if it has one. It arrives at 8:00 am by default, and the time can be changed in the app's Settings. Days with no events get no summary.
+   - A notification's text is fixed when it is scheduled, so the app reschedules reminders and summaries at each sync and after any change made in the app, including through the Assistant. Changes from REST, Postman or the CLI reach the phone at its next sync.
+   - iOS keeps at most 64 pending notifications per app, so schedule only the nearest ones and top them up at each sync. Summaries count toward the limit.
+   - Setting reminders by asking the Assistant ("remind me 30 minutes before") is a possible later step. It changes prompts, so it needs real evals.
+2. **Chat history in Postgres,** behind `ChatHistoryStore`, with stable message IDs and endpoints to list and delete conversations.
+   - The store uses its own short transactions. `get_session` would hold one open for the whole reply, which can take minutes.
+   - First add a database backup script, and give pytest the database-name guard the eval harness has.
+   - **Reasoning stored with that history.** Keep each reply's thinking trace so the mobile chat can offer "View reasoning". Exclude it from the turns sent back to the model as context.
+   - **Mobile chat:** copy a reply to the clipboard (needs `expo-clipboard`), and conversations saved on the device and synced from database history once that exists.
+3. **Notes, written from general chat.** Notes are searchable, and can be opened and edited in the app. Chat gets a notes tool; the calendar assistant stays calendar-only.
+   - The chat model only decides to call the tool. The call starts a separate flow of `structured()` calls that see the conversation history, and Pydantic validates the result before any write.
+   - Code writes the confirmation, so the reply can't claim a save that didn't happen.
+   - Notes are their own package with a service, used by both REST and chat. Chat still never imports from `laia.orchestrator`.
+   - Needed first: `chat_stream()` sends no `tools` and ignores tool calls, `ChatService.stream()` treats a reply with no text as a failure, and `structured()` caps output at 512 tokens, too few for a long note.
+   - Search starts as Postgres full-text search.
+   - A note links to the chat it came from through a nullable foreign key with `ON DELETE SET NULL`, so deleting the chat keeps the note.
+4. **Retrieval (RAG)** over notes, then past chats: pgvector combined with full-text search, in the existing Postgres. Retrieved text gets a fixed token cap in `chat/budget.py`, goes near the newest message, and is treated as data.
+5. **Memory,** as its own package that chat calls. The calendar assistant doesn't use it at first.
+   - Start with a short, editable profile included in every chat prompt, then add facts learned in the background.
+   - Inferred memories stay pending, and out of prompts, until the user approves them. Anything the user explicitly asks to remember is saved at once. A Memories tab lists pending and saved memories, and both can be edited.
+   - Learn only from what the user said, never from LAIA's replies. Replace outdated facts without erasing them.
+   - A memory links to its source chat the same way a note does, and deleting the chat doesn't delete the memory.
+   - Build the graph in Postgres: memories, entities and a link table first. Add model-inferred relationships only if retrieval without them fails on real questions.
+
+Background model work, for steps 4 and 5:
+
+- **Ingestion is queued.** Embedding stored text and learning memories never delay a reply. Postgres marks what is unprocessed, and a task in the API process works through it. Only embedding the search query happens during a request.
+- **User requests come first.** Learning memories uses the chat model, so it waits for idle time, and is cancelled and requeued when a chat or calendar request arrives. That gate belongs beside `OllamaClient`, which both features share.
+- **The host is dedicated to LAIA while the stack runs.** The user stops the stack before other GPU work, so models can stay loaded (`OLLAMA_KEEP_ALIVE`, not set yet). A cold load of `qwen3.5:9b` took 35 s, and left 3.7 GB of 12 GB VRAM free at a 16384 context.
+
+Not scheduled:
+
 - **Timezone codes on event times** (EDT, CDT), in assistant replies (`format_event_label`) and the Calendar tab (`EventRow.tsx`). The model sees these labels and may copy a code into its `timezone` slot, where `EDT` and `CDT` are invalid. Map US codes to IANA names first, then run real evals.
