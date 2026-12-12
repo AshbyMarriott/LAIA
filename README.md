@@ -8,6 +8,7 @@ LAIA (Local AI Assistant) is a self-hosted assistant that runs on a desktop mach
 - Calendar REST CRUD (`/api/events`)
 - Natural-language assistant (`POST /api/assistant/chat`)
 - General chat with the local model (`POST /api/chat`)
+- Event reminders and a morning summary, delivered as local notifications on the phone
 - Structured LLM outputs validated with Pydantic
 - Deterministic relative-date resolution in Python
 - Clarification, disambiguation, and delete confirmation flows
@@ -73,6 +74,7 @@ X-API-Key: <LAIA_API_KEY>
 | GET | `/api/events/{id}` | Get event |
 | PATCH | `/api/events/{id}` | Update event |
 | DELETE | `/api/events/{id}` | Delete event |
+| GET | `/api/notifications/schedule?tz=&summary_time=&limit=` | Reminders and summaries for the phone to schedule |
 
 Example:
 
@@ -89,6 +91,17 @@ curl -s -X POST http://127.0.0.1:8000/api/events \
   }'
 ```
 
+### Reminders
+
+Each event has `reminder_minutes_before`. Leave it out when creating an event to get the default, or send `null` for no reminder:
+
+- **Timed events:** minutes before the start. The default is 30.
+- **All-day events:** the reminder goes off the day before, at a clock time in the event's timezone. The value counts back from the event's midnight start, so the default, 720, is 12:00 PM the day before. It must be 1 to 1440.
+
+Switching an event between timed and all-day resets its reminder to the new type's default, unless the reminder is off. Responses also carry `reminder_at`, when the reminder fires.
+
+`GET /api/notifications/schedule` returns the next reminders and morning summaries, soonest first, for the phone to schedule. `tz` is the phone's IANA timezone, and `summary_time` (`HH:MM`) is when summaries go off; leave it out for no summaries. `limit` is at most 64, the most notifications iOS keeps pending for one app.
+
 ## Assistant chat
 
 ```bash
@@ -97,6 +110,8 @@ curl -s -X POST http://127.0.0.1:8000/api/assistant/chat \
   -H "Content-Type: application/json" \
   -d '{"message": "Create a dentist appointment next Tuesday at 2pm"}'
 ```
+
+The assistant also sets reminders: "add a haircut Friday at 2pm and remind me an hour before", "remind me at 6pm the day before Mom's birthday", or "turn off the reminder for my flight".
 
 Conversation state supports clarification, disambiguation, and delete confirmation via `conversation_id`. It also keeps recent history and the events just discussed, so follow-ups like "rename it" work. This state lives in memory, so restarting the API clears it.
 
@@ -303,7 +318,7 @@ Dockerfile         Dev/agent image (unchanged)
 
 ## Mobile client
 
-An Expo React Native client lives in [`mobile/`](mobile/). It connects to the LAIA API over Tailscale/WireGuard (chat + calendar read). See [`mobile/README.md`](mobile/README.md).
+An Expo React Native client lives in [`mobile/`](mobile/). It connects to the LAIA API over Tailscale/WireGuard, and schedules reminders and the morning summary as local notifications. See [`mobile/README.md`](mobile/README.md).
 
 ## Out of scope (MVP)
 

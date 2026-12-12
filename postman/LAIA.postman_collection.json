@@ -84,11 +84,44 @@
       }
     },
     {
+      "name": "Set event reminder",
+      "request": {
+        "description": "Minutes before a timed event, or before an all-day event's midnight start (720 = 12:00 PM the day before). null turns the reminder off.",
+        "method": "PATCH",
+        "header": [
+          { "key": "X-API-Key", "value": "{{apiKey}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"reminder_minutes_before\": 60\n}"
+        },
+        "url": "{{baseUrl}}/api/events/{{eventId}}"
+      }
+    },
+    {
       "name": "Delete event",
       "request": {
         "method": "DELETE",
         "header": [{ "key": "X-API-Key", "value": "{{apiKey}}" }],
         "url": "{{baseUrl}}/api/events/{{eventId}}"
+      }
+    },
+    {
+      "name": "Notification schedule",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "X-API-Key", "value": "{{apiKey}}" }],
+        "url": {
+          "raw": "{{baseUrl}}/api/notifications/schedule?tz=America/Chicago&summary_time=08:00&limit=60",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "notifications", "schedule"],
+          "query": [
+            { "key": "tz", "value": "America/Chicago" },
+            { "key": "summary_time", "value": "08:00" },
+            { "key": "limit", "value": "60" }
+          ]
+        }
       }
     },
     {

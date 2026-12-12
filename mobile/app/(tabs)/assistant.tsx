@@ -15,7 +15,11 @@ import type { PendingState } from '@/src/api/types';
 import { MessageBubble, type ChatMessage } from '@/src/components/MessageBubble';
 import { PendingActions, ThinkingIndicator } from '@/src/components/PendingActions';
 import { useSettings } from '@/src/context/SettingsContext';
+import { useReminderSync } from '@/src/features/reminders/ReminderSyncContext';
 import { colors } from '@/src/theme/colors';
+
+// Assistant actions that change events, and so the phone's scheduled reminders.
+const WRITE_COMMANDS = new Set(['create_event', 'update_event', 'delete_event']);
 
 let messageSeq = 0;
 function nextId(prefix: string): string {
@@ -25,6 +29,7 @@ function nextId(prefix: string): string {
 
 export default function AssistantScreen() {
   const { client } = useSettings();
+  const { sync } = useReminderSync();
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: 'welcome',
@@ -75,6 +80,9 @@ export default function AssistantScreen() {
         );
         setConversationId(response.conversation_id);
         setPending(response.pending);
+        if (response.action && WRITE_COMMANDS.has(response.action.command)) {
+          void sync();
+        }
         setMessages((prev) => [
           ...prev,
           {
@@ -103,7 +111,7 @@ export default function AssistantScreen() {
         abortRef.current = null;
       }
     },
-    [client, conversationId, sending],
+    [client, conversationId, sending, sync],
   );
 
   function onCancel() {

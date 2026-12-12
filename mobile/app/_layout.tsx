@@ -16,6 +16,7 @@ import { StatusBar } from 'expo-status-bar';
 import 'react-native-reanimated';
 
 import { SettingsProvider } from '@/src/context/SettingsContext';
+import { ReminderSyncProvider } from '@/src/features/reminders/ReminderSyncContext';
 import { colors } from '@/src/theme/colors';
 
 export { ErrorBoundary } from 'expo-router';
@@ -48,6 +49,7 @@ export default function RootLayout() {
 
   return (
     <SettingsProvider>
+      <ReminderSyncProvider>
       <StatusBar style="light" />
       <Stack
         screenOptions={{
@@ -64,7 +66,9 @@ export default function RootLayout() {
           options={{ title: 'Connect to LAIA', headerBackVisible: false }}
         />
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+        <Stack.Screen name="event/[id]" options={{ title: 'Event' }} />
       </Stack>
+      </ReminderSyncProvider>
     </SettingsProvider>
   );
 }

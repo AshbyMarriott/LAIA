@@ -330,6 +330,15 @@ class _Grader:
             return f"title {event.title!r} does not contain {wanted_title!r}"
         if "expect_all_day" in utterance and event.all_day != utterance["expect_all_day"]:
             return f"all_day={event.all_day}, expected {utterance['expect_all_day']}"
+        # Minutes before the start (see laia.services.reminders), or null for no reminder.
+        if (
+            "expect_reminder" in utterance
+            and event.reminder_minutes_before != utterance["expect_reminder"]
+        ):
+            return (
+                f"reminder={event.reminder_minutes_before}, "
+                f"expected {utterance['expect_reminder']}"
+            )
         spec = utterance.get("expected_start")
         if spec:
             ok, reason = _expected_start_matches(spec, event.start_at, now=self.now)
@@ -471,7 +480,15 @@ class _Grader:
         return True, None, False
 
 
-_SNAPSHOT_FIELDS = ("title", "location", "description", "all_day", "start_at", "end_at")
+_SNAPSHOT_FIELDS = (
+    "title",
+    "location",
+    "description",
+    "all_day",
+    "start_at",
+    "end_at",
+    "reminder_minutes_before",
+)
 
 
 async def _snapshot(session: AsyncSession) -> dict[str, dict[str, Any]]:
@@ -500,6 +517,8 @@ def _spec_mismatch(spec: dict[str, Any], event: dict[str, Any], *, now: datetime
         minutes = int((event["end_at"] - event["start_at"]).total_seconds() // 60)
         if minutes != spec["minutes"]:
             return f"duration {minutes} minutes != {spec['minutes']}"
+    if "reminder" in spec and event["reminder_minutes_before"] != spec["reminder"]:
+        return f"reminder {event['reminder_minutes_before']} != {spec['reminder']}"
     return None
 
 
@@ -513,6 +532,8 @@ def _fields_a_write_may_change(spec: dict[str, Any]) -> set[str]:
         allowed.update({"start_at", "end_at"})
     if "minutes" in spec:
         allowed.add("end_at")
+    if "reminder" in spec:
+        allowed.add("reminder_minutes_before")
     return allowed
 
 
@@ -740,7 +761,7 @@ _KNOWN_START_KEYS = {
 
 
 _KNOWN_WRITE_KEYS = {"create", "update", "delete"}
-_KNOWN_SPEC_KEYS = {"as", "title", "title_contains", "location", "start", "minutes"}
+_KNOWN_SPEC_KEYS = {"as", "title", "title_contains", "location", "start", "minutes", "reminder"}
 
 
 def _validate_start_spec(uid: str, spec: dict[str, Any]) -> None:

@@ -61,7 +61,10 @@ from laia.services.dates import (
     resolve_range,
     vague_day_part,
 )
+from laia.services.formatting import format_clock as _format_clock
+from laia.services.formatting import format_day as _format_day
 from laia.services.ollama import OllamaClient, OllamaError, get_ollama_client
+from laia.services.reminders import ReminderError, describe_reminder, resolve_reminder
 
 logger = logging.getLogger(__name__)
 
@@ -75,15 +78,6 @@ def _log_fallback(helper: str, use: str) -> None:
     includes message or event text, so it is safe at the default log level.
     """
     logger.info("fallback helper=%s use=%s", helper, use)
-
-
-def _format_day(day: date) -> str:
-    return f"{day.strftime('%B')} {day.day}"
-
-
-def _format_clock(moment: datetime) -> str:
-    hour = moment.strftime("%I").lstrip("0") or "12"
-    return f"{hour}:{moment.strftime('%M %p')}"
 
 
 def format_event_label(
@@ -552,21 +546,62 @@ def _recent_event(event: Event) -> RecentEvent:
 
 
 def _event_to_snapshot(event: Event) -> dict[str, Any]:
-    return EventRead.model_validate(event).model_dump(mode="json")
+    snapshot = EventRead.model_validate(event).model_dump(mode="json")
+    # The model sees the reminder in words. The stored number means something different on
+    # timed and all-day events, and a number in context invites the model to echo it back.
+    del snapshot["reminder_minutes_before"]
+    del snapshot["reminder_at"]
+    snapshot["reminder"] = _describe_reminder(event)
+    return snapshot
 
 
-def _reply_created(event: Event) -> str:
-    return f"Created event: {_format_event_label(event)}."
+def _describe_reminder(event: Event) -> str:
+    return describe_reminder(event.reminder_minutes_before, all_day=event.all_day)
 
 
-def _reply_updated(event: Event, patch: dict[str, Any]) -> str:
+def _wants_reminder(slots: CreateEventSlots | UpdateEventSlots) -> bool:
+    return bool(
+        slots.reminder_off
+        or slots.reminder_time_expression
+        or slots.reminder_minutes_before is not None
+    )
+
+
+def _reminder_problem_line(problem: str | None) -> str:
+    return f"\nI couldn't set the reminder you asked for. {problem}" if problem else ""
+
+
+def _reminder_clause(event: Event) -> str:
+    # In the sentence, not a "Reminder: ..." line: replies go into the history later prompts
+    # see, and a line shaped like a field led the model to copy it into the next patch and
+    # miss the event it referred to (conv_create_then_it, qwen3.5:9b).
+    if event.reminder_minutes_before is None:
+        return "with no reminder"
+    return f"with a reminder {_describe_reminder(event)}"
+
+
+def _reply_created(event: Event, reminder_problem: str | None = None) -> str:
+    return (
+        f"Created event: {_format_event_label(event)}, {_reminder_clause(event)}."
+        f"{_reminder_problem_line(reminder_problem)}"
+    )
+
+
+def _reply_updated(
+    event: Event,
+    patch: dict[str, Any],
+    *,
+    reminder_changed: bool = False,
+    reminder_problem: str | None = None,
+) -> str:
     """Name changed fields that the event label doesn't show."""
-    reply = f"Updated event: {_format_event_label(event)}."
+    reminder = f", {_reminder_clause(event)}" if reminder_changed else ""
+    reply = f"Updated event: {_format_event_label(event)}{reminder}."
     if patch.get("location"):
         reply += f"\nLocation: {event.location}"
     if patch.get("description"):
         reply += f"\nDescription: {event.description}"
-    return reply
+    return reply + _reminder_problem_line(reminder_problem)
 
 
 class Orchestrator:
@@ -776,6 +811,23 @@ class Orchestrator:
         except DateResolutionError as exc:
             return self._ask_create_clarification(state, slots, str(exc))
 
+        # A reminder that doesn't fit the event doesn't hold up the event: it keeps the
+        # default reminder and the reply says why.
+        reminder: dict[str, Any] = {}
+        reminder_problem: str | None = None
+        if _wants_reminder(slots):
+            try:
+                reminder["reminder_minutes_before"] = resolve_reminder(
+                    minutes=slots.reminder_minutes_before,
+                    time_expression=slots.reminder_time_expression,
+                    off=slots.reminder_off,
+                    all_day=bounds.all_day,
+                    start_at=bounds.start_at,
+                    timezone=bounds.timezone,
+                )
+            except ReminderError as exc:
+                reminder_problem = str(exc)
+
         title = clean_title(slots.title) or slots.title
         if title != slots.title.strip():
             _log_fallback("clean_title", "create_title")
@@ -788,13 +840,14 @@ class Orchestrator:
                 end_at=bounds.end_at,
                 timezone=bounds.timezone,
                 all_day=bounds.all_day,
+                **reminder,
             )
         )
         self.store.clear_pending(state.conversation_id)
         self._remember(state, [event])
         return self._response(
             state,
-            _reply_created(event),
+            _reply_created(event, reminder_problem),
             action=ActionResult(command="create_event", result={"id": str(event.id)}),
         )
 
@@ -1011,7 +1064,8 @@ class Orchestrator:
         details = (
             f"{_format_event_label(event)}\n"
             f"Location: {event.location or '—'}\n"
-            f"Description: {event.description or '—'}"
+            f"Description: {event.description or '—'}\n"
+            f"Reminder: {_describe_reminder(event)}"
         )
         return self._response(
             state,
@@ -1230,7 +1284,37 @@ class Orchestrator:
             patch["start_at"] = event.start_at
             patch["end_at"] = event.start_at + timedelta(minutes=slots.duration_minutes)
 
+        reminder_problem: str | None = None
+        if _wants_reminder(slots):
+            try:
+                patch["reminder_minutes_before"] = resolve_reminder(
+                    minutes=slots.reminder_minutes_before,
+                    time_expression=slots.reminder_time_expression,
+                    off=slots.reminder_off,
+                    all_day=patch.get("all_day", event.all_day),
+                    start_at=patch.get("start_at", event.start_at),
+                    timezone=patch.get("timezone", event.timezone),
+                )
+            except ReminderError as exc:
+                reminder_problem = str(exc)
+
         patch = _drop_unchanged(patch, event)
+        if not patch and reminder_problem:
+            self.store.clear_pending(state.conversation_id)
+            self._remember(state, [event])
+            return self._response(
+                state,
+                f"I didn't change the reminder on '{_format_event_label(event)}'. "
+                f"{reminder_problem}",
+            )
+        if not patch and _wants_reminder(slots):
+            self.store.clear_pending(state.conversation_id)
+            self._remember(state, [event])
+            return self._response(
+                state,
+                f"The reminder on '{event.title}' is already {_describe_reminder(event)}, "
+                "so I didn't change anything.",
+            )
         if not patch and _same_text(slots.title, event.title):
             self.store.clear_pending(state.conversation_id)
             self._remember(state, [event])
@@ -1245,12 +1329,18 @@ class Orchestrator:
                 "What should I update?",
             )
 
+        reminder_before = event.reminder_minutes_before
         updated = await self.calendar.update_event(event.id, EventUpdate.model_validate(patch))
         self.store.clear_pending(state.conversation_id)
         self._remember(state, [updated])
         return self._response(
             state,
-            _reply_updated(updated, patch),
+            _reply_updated(
+                updated,
+                patch,
+                reminder_changed=updated.reminder_minutes_before != reminder_before,
+                reminder_problem=reminder_problem,
+            ),
             action=ActionResult(command="update_event", result={"id": str(updated.id)}),
         )
 

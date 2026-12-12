@@ -1,6 +1,7 @@
 import { Tabs } from 'expo-router';
 import { StyleSheet, Text, View } from 'react-native';
 
+import { useNotificationTaps } from '@/src/features/reminders/useNotificationTaps';
 import { colors } from '@/src/theme/colors';
 
 function TabLabel({ label, focused }: { label: string; focused: boolean }) {
@@ -18,6 +19,8 @@ function TabMark({ mark, color }: { mark: string; color: string | undefined }) {
 }
 
 export default function TabLayout() {
+  useNotificationTaps();
+
   return (
     <Tabs
       screenOptions={{

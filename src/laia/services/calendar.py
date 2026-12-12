@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from laia.models.event import Event
 from laia.schemas.events import EventCreate, EventUpdate
+from laia.services.reminders import default_reminder, validate_reminder
 
 
 class EventNotFoundError(Exception):
@@ -31,6 +32,11 @@ class CalendarService:
             timezone=data.timezone,
             all_day=data.all_day,
         )
+        if "reminder_minutes_before" in data.model_fields_set:
+            reminder = data.reminder_minutes_before
+        else:
+            reminder = default_reminder(data.all_day)
+        reminder = validate_reminder(reminder, all_day=data.all_day)
         event = Event(
             title=data.title.strip(),
             description=data.description,
@@ -39,6 +45,7 @@ class CalendarService:
             end_at=end_at,
             timezone=data.timezone,
             all_day=data.all_day,
+            reminder_minutes_before=reminder,
         )
         self._session.add(event)
         await self._session.flush()
@@ -103,9 +110,19 @@ class CalendarService:
         rows = (await self._session.execute(list_stmt)).scalars().all()
         return list(rows), total
 
+    async def events_overlapping(self, start: datetime, end: datetime) -> list[Event]:
+        """Every event that overlaps [start, end), earliest first."""
+        stmt = (
+            select(Event)
+            .where(Event.end_at > start, Event.start_at < end)
+            .order_by(Event.start_at.asc(), Event.id.asc())
+        )
+        return list((await self._session.execute(stmt)).scalars().all())
+
     async def update_event(self, event_id: uuid.UUID, data: EventUpdate) -> Event:
         event = await self.get_event(event_id)
         payload = data.model_dump(exclude_unset=True)
+        was_all_day = event.all_day
 
         if "title" in payload and payload["title"] is not None:
             event.title = payload["title"].strip()
@@ -117,6 +134,16 @@ class CalendarService:
             event.timezone = payload["timezone"]
         if "all_day" in payload and payload["all_day"] is not None:
             event.all_day = payload["all_day"]
+
+        if "reminder_minutes_before" in payload:
+            reminder = payload["reminder_minutes_before"]
+        elif event.all_day != was_all_day and event.reminder_minutes_before is not None:
+            # A timed offset means something else on an all-day event, and the reverse,
+            # so switching type resets the reminder to the new type's default.
+            reminder = default_reminder(event.all_day)
+        else:
+            reminder = event.reminder_minutes_before
+        event.reminder_minutes_before = validate_reminder(reminder, all_day=event.all_day)
 
         start_at = payload.get("start_at", event.start_at)
         end_at = payload.get("end_at", event.end_at)

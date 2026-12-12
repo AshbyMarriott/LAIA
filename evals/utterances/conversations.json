@@ -592,5 +592,95 @@
         }
       }
     ]
+  },
+  {
+    "id": "conv_reminder_follow_up",
+    "category": "conversation",
+    "why": "A reminder change for the event just created must not move or recreate it.",
+    "seed": "none",
+    "turns": [
+      {
+        "message": "Add a team lunch on Friday at noon",
+        "expected_command": "create_event",
+        "expect_action": true,
+        "writes": {
+          "create": [
+            {
+              "as": "lunch",
+              "title_contains": "lunch",
+              "start": {
+                "weekday": "friday",
+                "time": "12:00"
+              },
+              "reminder": 30
+            }
+          ]
+        }
+      },
+      {
+        "message": "Remind me 15 minutes before it",
+        "expected_command": "update_event",
+        "expect_action": true,
+        "writes": {
+          "update": {
+            "lunch": {
+              "reminder": 15
+            }
+          }
+        }
+      },
+      {
+        "message": "Actually, no reminder for that one",
+        "expected_command": "update_event",
+        "expect_action": true,
+        "writes": {
+          "update": {
+            "lunch": {
+              "reminder": null
+            }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "conv_all_day_reminder",
+    "category": "conversation",
+    "why": "An all-day reminder is a clock time on the day before, worked out in code.",
+    "seed": "none",
+    "turns": [
+      {
+        "message": "Add Sam's birthday next Saturday as an all-day event",
+        "expected_command": "create_event",
+        "expect_action": true,
+        "writes": {
+          "create": [
+            {
+              "as": "birthday",
+              "title_contains": "birthday",
+              "reminder": 720
+            }
+          ]
+        }
+      },
+      {
+        "message": "Remind me at 7pm the night before instead",
+        "expected_command": "update_event",
+        "expect_action": true,
+        "writes": {
+          "update": {
+            "birthday": {
+              "reminder": 300
+            }
+          }
+        }
+      },
+      {
+        "message": "Remind me 3 hours before it",
+        "expected_command": "update_event",
+        "expect_action": false,
+        "expected_reply_contains": "day before"
+      }
+    ]
   }
 ]
