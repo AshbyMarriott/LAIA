@@ -13,6 +13,7 @@ import {
 import { createClient } from '@/src/api/client';
 import { describeError } from '@/src/api/errors';
 import { useSettings } from '@/src/context/SettingsContext';
+import { SummarySettings } from '@/src/features/reminders/SummarySettings';
 import { colors } from '@/src/theme/colors';
 
 export default function SettingsScreen() {
@@ -112,6 +113,8 @@ export default function SettingsScreen() {
       >
         <Text style={styles.dangerText}>Clear credentials</Text>
       </Pressable>
+
+      <SummarySettings />
     </ScrollView>
   );
 }

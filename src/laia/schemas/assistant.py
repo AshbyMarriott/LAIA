@@ -35,6 +35,10 @@ class CreateEventSlots(BaseModel):
     duration_minutes: int | None = None
     timezone: str | None = None
     all_day: bool | None = None
+    # Reminder: at most one of these, and only when the user asks about the reminder.
+    reminder_minutes_before: int | None = None
+    reminder_time_expression: str | None = None
+    reminder_off: bool = False
     needs_clarification: bool = False
     clarification_question: str | None = None
 
@@ -74,6 +78,10 @@ class UpdateEventSlots(BaseModel):
     all_day: bool | None = None
     clear_description: bool = False
     clear_location: bool = False
+    # Reminder: at most one of these, and only when the user asks about the reminder.
+    reminder_minutes_before: int | None = None
+    reminder_time_expression: str | None = None
+    reminder_off: bool = False
     needs_clarification: bool = False
     clarification_question: str | None = None
 

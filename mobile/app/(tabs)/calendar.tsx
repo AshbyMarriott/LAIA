@@ -1,4 +1,4 @@
-import { useFocusEffect } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
@@ -15,10 +15,12 @@ import { describeError } from '@/src/api/errors';
 import type { EventRead } from '@/src/api/types';
 import { EventRow } from '@/src/components/EventRow';
 import { useSettings } from '@/src/context/SettingsContext';
+import { useReminderSync } from '@/src/features/reminders/ReminderSyncContext';
 import { colors } from '@/src/theme/colors';
 
 export default function CalendarScreen() {
   const { client } = useSettings();
+  const { sync } = useReminderSync();
   const [query, setQuery] = useState('');
   const [events, setEvents] = useState<EventRead[]>([]);
   const [total, setTotal] = useState(0);
@@ -39,13 +41,15 @@ export default function CalendarScreen() {
         });
         setEvents(result.items);
         setTotal(result.total);
+        // Pick up changes made elsewhere (REST, the CLI) in the scheduled notifications too.
+        void sync();
       } catch (err) {
         setError(describeError(err));
       } finally {
         setLoading(false);
       }
     },
-    [client],
+    [client, sync],
   );
 
   useFocusEffect(
@@ -92,7 +96,12 @@ export default function CalendarScreen() {
       <FlatList
         data={events}
         keyExtractor={(item) => item.id}
-        renderItem={({ item }) => <EventRow event={item} />}
+        renderItem={({ item }) => (
+          <EventRow
+            event={item}
+            onPress={() => router.push({ pathname: '/event/[id]', params: { id: item.id } })}
+          />
+        )}
         refreshControl={
           <RefreshControl
             refreshing={loading}

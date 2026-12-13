@@ -112,18 +112,21 @@ src/laia/
   db.py                    Async engine; get_session commits after the request
   api/                     Thin routers: events, assistant, health, auth (X-API-Key)
   chat/                    General chat feature: config, store, service, schemas, router
+  notifications/           Schedule of reminders and morning summaries for the phone
   orchestrator/pipeline.py NL flow and pending-state handlers (the largest module)
   orchestrator/prompts.py  System prompts for each structured LLM call
   orchestrator/message_text.py  Parsing that fills gaps in model output (quotes, renames, titles)
   schemas/                 Pydantic: REST models, LLM slot models, chat response
   services/calendar.py     All event CRUD; used by both REST and the orchestrator
   services/dates.py        Deterministic date/time resolution
+  services/reminders.py    Reminder defaults, limits, firing time, wording, and parsing requests
+  services/formatting.py   Day and clock wording shared by replies and notifications
   services/conversation.py In-memory pending state with TTL
   services/ollama.py       Ollama client: structured() for calendar, chat_stream() for chat
-alembic/                   Migrations (one so far: 001_create_events)
+alembic/                   Migrations: 001_create_events, 002_add_event_reminders
 tests/                     pytest; tests/fakes.py holds the FakeOllama queue stub
 evals/                     Utterance suites, harness, mock model, MODEL_BAKEOFF.md
-mobile/                    Expo Router app (SDK 58): chat, assistant, read-only calendar, settings
+mobile/                    Expo Router app (SDK 58): chat, assistant, calendar, settings, notifications
 postman/                   API collection
 scripts/                   Baseline checks, chat log reader, CLI chat client, container entrypoint
 local/                     Gitignored: check results and chat debug logs
@@ -151,6 +154,7 @@ Per-command behavior:
 - **Create follow-ups** can skip the LLM for short time, all-day and title replies.
 - **Which-event and what-to-change follow-ups** apply to get, update and delete. A reply that matches nothing is reprocessed as a new request.
 - **Numeric list choices** resolve in code, without the LLM.
+- **Reminders** ride on create and update through three optional slots: `reminder_minutes_before`, `reminder_time_expression` (a clock phrase such as "6pm the day before") and `reminder_off`. `resolve_reminder` turns them into the stored value in code. "Remind me to X" asks for a new event; "remind me N before <event>" is an update. A reminder that doesn't fit the event is reported, never asked about: a follow-up like "6pm" would be read as the event's time. On create, the event keeps the default reminder; on update, nothing changes unless something else was asked for.
 
 ## Rules to preserve
 
@@ -218,6 +222,15 @@ A self-contained feature package, the pattern for new features. It shares only i
 - **Keep the user's request through follow-ups.** `original_message` carries it across "which event?" and disambiguation, so patch extraction never sees a reply like "1".
 - **Parsing in `message_text.py` only fills gaps.** The model's slots still come first, except that an explicitly quoted new title is taken verbatim.
 
+### Reminders and notifications
+
+- **`reminder_minutes_before` means two things.** On a timed event it is real minutes before the start. On an all-day event it is minutes before the event's local midnight start, always on the day before (1 to 1440; 720 is 12:00 PM), counted in clock time so DST doesn't move it. NULL is off. See `laia/services/reminders.py`.
+- **Defaults come from `CalendarService`,** so REST, the assistant and eval seeds all get them. Leaving the field out of `EventCreate` means the default; `null` means off (`model_fields_set` tells them apart). Switching between timed and all-day resets the reminder to the new default unless it is off.
+- **The model sees the reminder in words.** `_event_to_snapshot` replaces the number with `"reminder": "30 minutes before"` in the update prompt, because the number means different things on the two event types and the model would echo it back.
+- **Create and update replies give the reminder inside the sentence** ("…, with a reminder 30 minutes before."). Replies become history in later prompts, and a separate `Reminder: 30 minutes before` line led `qwen3.5:9b` to copy it into the next patch and drop the `event_ref` it needed (`conv_create_then_it`). Event details keep the line alongside Location and Description. Test wording changes with real evals.
+- **The server decides what the phone schedules.** `GET /api/notifications/schedule` returns the nearest reminders and morning summaries, with their text, for the phone's timezone. The phone replaces everything it had at each sync. Summary and notification wording live in `notifications/service.py`, not on the phone.
+- **Summaries count every event on the day:** all-day events on each of their own dates (wherever the phone is), and timed events that overlap the phone's day. Only a timed event can be named as the first.
+
 ### Database
 
 - **Services flush; they don't commit.** `get_session` commits after the request.
@@ -237,6 +250,8 @@ A self-contained feature package, the pattern for new features. It shares only i
 - **The app needs its own build, not Expo Go.** `react-native-enriched-markdown` has native code. `mobile/ios` and `mobile/android` are generated and gitignored, so make native changes in `app.json`. SDK upgrades no longer depend on the store version of Expo Go, but check the library's React Native compatibility table first.
 - **Chat replies are untrusted Markdown.** `MarkdownReply.tsx` never loads images, since a reply could use one to make the phone contact any server, and opens only `http`, `https` and `mailto` links. Image blocking works only with `flavor="github"`; keep it.
 - **Markdown extras are off in `package.json`** (`enriched-markdown`: code highlighting, math, video). Turning one on makes `npm install` download native assets and needs a rebuild. Math also needs `latexMath` in `MarkdownReply.tsx`.
+- **Notifications are local only.** `app.json` sets `enableRemoteNotifications: false` on the `expo-notifications` plugin; without it the plugin adds the `aps-environment` entitlement, which a free Apple ID can't sign. Android doesn't get exact-alarm permission, so delivery can be a few minutes late.
+- **Typed routes are generated** into `.expo/types` (gitignored) by `expo start`. After adding a route, start the dev server once or `npm run typecheck` rejects the new path.
 - **Standalone builds block plain HTTP by default.** `app.json` lists the allowed iOS ranges under `NSExceptionDomains` and sets `usesCleartextTraffic` for Android. Without these the app can't reach the API over Tailscale.
 
 ## Testing conventions
@@ -244,6 +259,7 @@ A self-contained feature package, the pattern for new features. It shares only i
 - Orchestrator tests use `FakeOllama`, a strict queue: enqueue one response per expected LLM call, in order. A classify-then-update path needs three. Running out of responses or returning the wrong schema raises an error.
 - Evals grade against the database, so a pending clarification doesn't count as an action. Date expectations are relative to the run date; don't hard-code dates that will go stale.
 - Conversations in `evals/utterances/conversations.json` declare each turn's database changes under `writes`, keyed by seed title or an earlier create's `as`. Any undeclared change counts as a silent wrong write. Seeds `tomorrow_list` and `hostile_title` exist for these.
+- Reminders are graded too: `expect_reminder` on a single utterance, and `reminder` in a conversation's `writes`, both in stored minutes (`null` for off). `reminder_minutes_before` is in the write snapshot, so an undeclared reminder change is a silent wrong write.
 - When adding an utterance, set `expected_command` plus the relevant `expect_*` fields, and a `seed` (`standard`, `two_dentists`, `pending_delete`) if it refers to existing events. Grading is described in `README.md`.
 - A `--mock` pass only shows the harness works. `evals/harness/mock_model.py` is tuned to these utterances, so a change to it can't demonstrate better model behavior. Measuring accuracy needs real Ollama.
 
@@ -255,18 +271,18 @@ A self-contained feature package, the pattern for new features. It shares only i
 - The default model is `qwen2.5:7b`. `OLLAMA_MODEL` in `.env` overrides it, so record which model produced any real eval result.
 - The API always uses the `two_call` pipeline. `single_call` is reachable only from the eval harness (`evals/MODEL_BAKEOFF.md`).
 
-## Baseline (2026-12-10)
+## Baseline (2026-12-12)
 
 | Check | Result |
 |-------|--------|
-| `pytest` | 419 passed |
+| `pytest` | 496 passed |
 | `ruff check .` | Clean |
 | `mypy` (strict) | Clean |
 | Mobile `typecheck` | Clean |
-| Evals `--mock`, full suite | 127/127, 0 silent wrong writes |
-| Evals `--mock`, conversations | 17/17, 0 silent wrong writes |
-| Evals on real model, full suite | `qwen3.5:9b` at `407fdd6`: 127/127, 0 silent wrong writes |
-| Evals on real model, conversations | `qwen3.5:9b` at `407fdd6`: 16/17, 0 silent wrong writes (`conv_topic_switch`: the model returned no query) |
+| Evals `--mock`, full suite | 136/136, 0 silent wrong writes |
+| Evals `--mock`, conversations | 19/19, 0 silent wrong writes |
+| Evals on real model, full suite | `qwen3.5:9b` on `event-notification`: 136/136, 0 silent wrong writes |
+| Evals on real model, conversations | `qwen3.5:9b` on `event-notification`: 18/19, 0 silent wrong writes (`conv_all_day_reminder` turn 2, "Remind me at 7pm the night before instead": the model returned no `event_ref`, so LAIA asked which event) |
 
 Real-model results come from the NVIDIA setup and depend on the model, so compare like with like.
 
@@ -274,13 +290,34 @@ There is no CI, so run `scripts/check.sh` yourself. Errors outside this baseline
 
 ## Planned work
 
-- **Chat history in Postgres,** then RAG context added in the service before the model call.
-- **Reasoning stored with that history.** Keep each reply's thinking trace so the mobile chat can offer "View reasoning". Exclude it from the turns sent back to the model as context.
-- **Mobile chat:** copy a reply to the clipboard (needs `expo-clipboard`), and conversations saved on the device and synced from database history once that exists.
-- **Event reminders.** A notification as an option on each event, with a configurable amount of notice. The app schedules these on the phone (local notifications), so there is no push service and a free Apple ID is enough. This assumes events are only changed through the mobile app; changes from REST, Postman or the CLI reach the phone at its next sync.
-- **Notes, written from general chat.** Notes are searchable, and can be opened and edited in the app. Chat gets a notes tool; the calendar assistant stays calendar-only.
-  - The chat model only decides to call the tool. The call starts a separate flow of `structured()` calls that see the conversation history, and Pydantic validates the result before any write.
-  - Code writes the confirmation, so the reply can't claim a save that didn't happen.
-  - Notes are their own package with a service, used by both REST and chat. Chat still never imports from `laia.orchestrator`.
-  - Needed first: `chat_stream()` sends no `tools` and ignores tool calls, `ChatService.stream()` treats a reply with no text as a failure, and `structured()` caps output at 512 tokens, too few for a long note.
+Build in this order:
+
+1. **Chat history in Postgres,** behind `ChatHistoryStore`, with stable message IDs and endpoints to list and delete conversations.
+   - The store uses its own short transactions. `get_session` would hold one open for the whole reply, which can take minutes.
+   - First add a database backup script, and give pytest the database-name guard the eval harness has.
+   - **Reasoning stored with that history.** Keep each reply's thinking trace so the mobile chat can offer "View reasoning". Exclude it from the turns sent back to the model as context.
+   - **Mobile chat:** copy a reply to the clipboard (needs `expo-clipboard`), and conversations saved on the device and synced from database history once that exists.
+2. **Notes, written from general chat.** Notes are searchable, and can be opened and edited in the app. Chat gets a notes tool; the calendar assistant stays calendar-only.
+   - The chat model only decides to call the tool. The call starts a separate flow of `structured()` calls that see the conversation history, and Pydantic validates the result before any write.
+   - Code writes the confirmation, so the reply can't claim a save that didn't happen.
+   - Notes are their own package with a service, used by both REST and chat. Chat still never imports from `laia.orchestrator`.
+   - Needed first: `chat_stream()` sends no `tools` and ignores tool calls, `ChatService.stream()` treats a reply with no text as a failure, and `structured()` caps output at 512 tokens, too few for a long note.
+   - Search starts as Postgres full-text search.
+   - A note links to the chat it came from through a nullable foreign key with `ON DELETE SET NULL`, so deleting the chat keeps the note.
+3. **Retrieval (RAG)** over notes, then past chats: pgvector combined with full-text search, in the existing Postgres. Retrieved text gets a fixed token cap in `chat/budget.py`, goes near the newest message, and is treated as data.
+4. **Memory,** as its own package that chat calls. The calendar assistant doesn't use it at first.
+   - Start with a short, editable profile included in every chat prompt, then add facts learned in the background.
+   - Inferred memories stay pending, and out of prompts, until the user approves them. Anything the user explicitly asks to remember is saved at once. A Memories tab lists pending and saved memories, and both can be edited.
+   - Learn only from what the user said, never from LAIA's replies. Replace outdated facts without erasing them.
+   - A memory links to its source chat the same way a note does, and deleting the chat doesn't delete the memory.
+   - Build the graph in Postgres: memories, entities and a link table first. Add model-inferred relationships only if retrieval without them fails on real questions.
+
+Background model work, for steps 3 and 4:
+
+- **Ingestion is queued.** Embedding stored text and learning memories never delay a reply. Postgres marks what is unprocessed, and a task in the API process works through it. Only embedding the search query happens during a request.
+- **User requests come first.** Learning memories uses the chat model, so it waits for idle time, and is cancelled and requeued when a chat or calendar request arrives. That gate belongs beside `OllamaClient`, which both features share.
+- **The host is dedicated to LAIA while the stack runs.** The user stops the stack before other GPU work, so models can stay loaded (`OLLAMA_KEEP_ALIVE`, not set yet). A cold load of `qwen3.5:9b` took 35 s, and left 3.7 GB of 12 GB VRAM free at a 16384 context.
+
+Not scheduled:
+
 - **Timezone codes on event times** (EDT, CDT), in assistant replies (`format_event_label`) and the Calendar tab (`EventRow.tsx`). The model sees these labels and may copy a code into its `timezone` slot, where `EDT` and `CDT` are invalid. Map US codes to IANA names first, then run real evals.

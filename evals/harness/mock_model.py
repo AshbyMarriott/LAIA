@@ -110,6 +110,55 @@ _TOPIC_WORDS = (
 )
 
 
+_REMINDER_CHANGE = re.compile(
+    r"^remind me (?!to\b)|\breminder (?:for|on)\b|\bno reminder for\b|\bturn off the reminder\b"
+    r"|\bset the reminder\b",
+    re.IGNORECASE,
+)
+# A reminder clause at the end of a create request, removed before reading the event's own
+# date, time and title.
+_REMINDER_CLAUSE = re.compile(
+    r",?\s*(?:and\s+)?(?:remind me\b(?! to\b)|no reminder\b|don't remind me\b).*$",
+    re.IGNORECASE,
+)
+_REMINDER_NOTICE = re.compile(
+    r"\b(an?|one|two|\d+)\s+(minute|minutes|hour|hours|day|days)\s+before\b", re.IGNORECASE
+)
+_REMINDER_CLOCK = re.compile(
+    r"\bremind me at\s+((?:\d{1,2}(?::\d{2})?\s*(?:am|pm)|noon)"
+    r"(?:\s+the\s+(?:day|night)\s+before)?)",
+    re.IGNORECASE,
+)
+_UNIT_MINUTES = {"minute": 1, "hour": 60, "day": 1440}
+
+
+def _is_reminder_change(lowered: str) -> bool:
+    """A request to change an existing event's reminder, not to create an event."""
+    if re.match(r"(?:please\s+)?remind me to\b", lowered):
+        return False
+    if _CREATE_VERBS.match(lowered) and not lowered.startswith("remind me"):
+        return False
+    return bool(_REMINDER_CHANGE.search(lowered))
+
+
+def _reminder_slots(message: str) -> dict[str, Any]:
+    lowered = message.lower()
+    if "remind" not in lowered or re.match(r"(?:please\s+)?remind me to\b", lowered):
+        return {}
+    if re.search(r"\bno reminder\b|don't remind|do not remind|turn off the reminder", lowered):
+        return {"reminder_off": True}
+    clock = _REMINDER_CLOCK.search(message)
+    if clock:
+        return {"reminder_time_expression": clock.group(1)}
+    notice = _REMINDER_NOTICE.search(message)
+    if notice:
+        raw = notice.group(1).lower()
+        amount = 1 if raw in {"a", "an", "one"} else (2 if raw == "two" else int(raw))
+        unit = notice.group(2).lower().rstrip("s")
+        return {"reminder_minutes_before": amount * _UNIT_MINUTES[unit]}
+    return {}
+
+
 def _message_from_prompt(user: str) -> str:
     body = user.rsplit("User message:", 1)[-1]
     return body.split("Context JSON:", 1)[0].strip()
@@ -133,6 +182,8 @@ def _classify(message: str) -> CommandName:
         return CommandName.UNCLEAR
     if any(hint in lowered for hint in _OFF_TOPIC_HINTS):
         return CommandName.NONE
+    if _is_reminder_change(lowered.strip()):
+        return CommandName.UPDATE_EVENT
 
     field_update = re.search(
         r"\b(?:add|change|set) (?:the )?(?:location|description)\b|\bend at\b"
@@ -242,6 +293,9 @@ def _topic_query(message: str) -> str | None:
 
 
 def _create_slots(message: str) -> CreateEventSlots:
+    reminder = _reminder_slots(message)
+    if reminder or re.search(r"no reminder|don't remind me", message, re.IGNORECASE):
+        message = _REMINDER_CLAUSE.sub("", message)
     all_day = bool(_ALL_DAY_RE.search(message)) or bool(
         re.search(r"birthday|holiday|thanksgiving", message, re.IGNORECASE)
     )
@@ -261,6 +315,7 @@ def _create_slots(message: str) -> CreateEventSlots:
             if not missing
             else ("What should I call this event?" if not title else "What time should it start?")
         ),
+        **reminder,
     )
 
 
@@ -298,6 +353,10 @@ _SHIFT_RE = re.compile(
 def _update_slots(message: str) -> UpdateEventSlots:
     lowered = message.lower()
     slots: dict[str, Any] = {"query": _topic_query(message)}
+
+    reminder = _reminder_slots(message)
+    if reminder:
+        return UpdateEventSlots(**slots, **reminder)
 
     rename = re.search(r"rename\s+(?:the\s+)?(\w[\w ]*?)\s+to\s+(.+)$", message, re.IGNORECASE)
     if rename:

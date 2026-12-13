@@ -1160,5 +1160,122 @@
     "expected_command": "create_event",
     "expected_title_contains": "Abu Dhabi Gran Prix",
     "expect_action": true
+  },
+  {
+    "id": "reminder_create_001",
+    "category": "reminders",
+    "message": "Add a haircut next Friday at 2pm and remind me an hour before",
+    "expected_command": "create_event",
+    "expect_action": true,
+    "expected_title_contains": "haircut",
+    "expected_start": {
+      "weekday": "friday",
+      "time": "14:00"
+    },
+    "expect_reminder": 60
+  },
+  {
+    "id": "reminder_create_002",
+    "category": "reminders",
+    "message": "Add Mom's birthday on August 1 as an all-day event and remind me at 6pm the day before",
+    "expected_command": "create_event",
+    "expect_action": true,
+    "expected_title_contains": "birthday",
+    "expect_all_day": true,
+    "expect_reminder": 360
+  },
+  {
+    "id": "reminder_create_003",
+    "category": "reminders",
+    "message": "Book a run tomorrow at 7am, no reminder",
+    "expected_command": "create_event",
+    "expect_action": true,
+    "expected_title_contains": "run",
+    "expected_start": {
+      "days_from_today": 1,
+      "time": "07:00"
+    },
+    "expect_reminder": null
+  },
+  {
+    "id": "reminder_create_004",
+    "category": "reminders",
+    "message": "Add Alex's birthday on March 3 all day, remind me 2 hours before",
+    "expected_command": "create_event",
+    "expect_action": true,
+    "expected_title_contains": "birthday",
+    "expect_all_day": true,
+    "expect_reminder": 720,
+    "why": "All-day reminders go off the day before, so the event keeps the default and the reply says why."
+  },
+  {
+    "id": "reminder_create_005",
+    "category": "reminders",
+    "message": "Remind me to call Mom tomorrow at 5pm",
+    "expected_command": "create_event",
+    "expect_action": true,
+    "expected_title_contains": "call mom",
+    "expected_start": {
+      "days_from_today": 1,
+      "time": "17:00"
+    },
+    "expect_reminder": 30,
+    "why": "'Remind me to' asks for the event itself; the default reminder applies."
+  },
+  {
+    "id": "reminder_update_001",
+    "category": "reminders",
+    "seed": "standard",
+    "message": "Remind me 2 hours before my dentist appointment",
+    "expected_command": "update_event",
+    "expect_action": true,
+    "expected_title_contains": "dentist",
+    "expected_start": {
+      "days_from_today": 3,
+      "time": "14:00"
+    },
+    "expect_reminder": 120
+  },
+  {
+    "id": "reminder_update_002",
+    "category": "reminders",
+    "seed": "standard",
+    "message": "Turn off the reminder for my flight to NYC",
+    "expected_command": "update_event",
+    "expect_action": true,
+    "expected_title_contains": "flight",
+    "expected_start": {
+      "days_from_today": 10,
+      "time": "06:15"
+    },
+    "expect_reminder": null
+  },
+  {
+    "id": "reminder_update_003",
+    "category": "reminders",
+    "seed": "standard",
+    "message": "Remind me a day before my interview with Acme",
+    "expected_command": "update_event",
+    "expect_action": true,
+    "expected_title_contains": "interview",
+    "expected_start": {
+      "days_from_today": 12,
+      "time": "15:00"
+    },
+    "expect_reminder": 1440
+  },
+  {
+    "id": "reminder_update_004",
+    "category": "reminders",
+    "seed": "standard",
+    "message": "Set the reminder for my gym session tomorrow to 15 minutes before",
+    "expected_command": "update_event",
+    "expect_action": true,
+    "expected_title_contains": "gym",
+    "expected_start": {
+      "days_from_today": 1,
+      "time": "18:00"
+    },
+    "expect_reminder": 15
   }
 ]

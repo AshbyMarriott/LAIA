@@ -4,6 +4,8 @@ import type {
   ChatResponse,
   ConnectionCheckResult,
   EventList,
+  EventRead,
+  EventUpdate,
   OllamaHealth,
 } from './types';
 
@@ -137,6 +139,11 @@ export class LaiaClient {
     });
   }
 
+  /** GET an API path, for feature modules that own their endpoint's types (see post). */
+  async get<T>(path: string, signal?: AbortSignal): Promise<T> {
+    return this.request<T>(path, { signal });
+  }
+
   async chat(body: ChatRequest, signal?: AbortSignal): Promise<ChatResponse> {
     return this.request<ChatResponse>('/api/assistant/chat', {
       method: 'POST',
@@ -156,6 +163,26 @@ export class LaiaClient {
     if (params.offset != null) query.set('offset', String(params.offset));
     const qs = query.toString();
     return this.request<EventList>(`/api/events${qs ? `?${qs}` : ''}`, { signal });
+  }
+
+  async getEvent(id: string, signal?: AbortSignal): Promise<EventRead> {
+    return this.request<EventRead>(`/api/events/${encodeURIComponent(id)}`, { signal });
+  }
+
+  async updateEvent(id: string, body: EventUpdate, signal?: AbortSignal): Promise<EventRead> {
+    return this.request<EventRead>(`/api/events/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      json: true,
+      body: JSON.stringify(body),
+      signal,
+    });
+  }
+
+  async deleteEvent(id: string, signal?: AbortSignal): Promise<void> {
+    return this.request<void>(`/api/events/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      signal,
+    });
   }
 }
 

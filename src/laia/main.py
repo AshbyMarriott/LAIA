@@ -15,6 +15,7 @@ from laia.api.health import router as health_router
 from laia.chat.router import router as chat_router
 from laia.config import get_settings
 from laia.logging_config import new_request_id, request_id_var, setup_logging
+from laia.notifications.router import router as notifications_router
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +53,7 @@ def create_app() -> FastAPI:
     app.include_router(assistant_router)
     app.include_router(health_router)
     app.include_router(chat_router)
+    app.include_router(notifications_router)
 
     @app.get("/healthz", tags=["health"])
     async def healthz() -> dict[str, str]:

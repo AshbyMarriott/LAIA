@@ -419,7 +419,7 @@ def test_get_and_search_utterances_are_seeded() -> None:
 # ---------------------------------------------------------------- conversations
 
 
-def _event_row(title="Gym", hour=18, minutes=60, location=None):
+def _event_row(title="Gym", hour=18, minutes=60, location=None, reminder=30):
     start = (_now() + timedelta(days=1)).replace(hour=hour, minute=0, second=0, microsecond=0)
     return {
         "title": title,
@@ -428,6 +428,7 @@ def _event_row(title="Gym", hour=18, minutes=60, location=None):
         "all_day": False,
         "start_at": start,
         "end_at": start + timedelta(minutes=minutes),
+        "reminder_minutes_before": reminder,
     }
 
 
@@ -481,6 +482,45 @@ def test_correct_update_passes() -> None:
     after = {"gym": _event_row(hour=21)}
     writes = {"update": {"Gym": {"start": {"days_from_today": 1, "time": "21:00"}, "minutes": 60}}}
     assert _check(before, after, writes, {"Gym": "gym"}) == ([], False)
+
+
+def test_declared_reminder_change_passes() -> None:
+    before = {"gym": _event_row(reminder=30)}
+    after = {"gym": _event_row(reminder=None)}
+    assert _check(before, after, {"update": {"Gym": {"reminder": None}}}, {"Gym": "gym"}) == ([], False)
+
+
+def test_undeclared_reminder_change_is_a_silent_wrong_write() -> None:
+    before = {"gym": _event_row(hour=18, reminder=30)}
+    after = {"gym": _event_row(hour=21, reminder=15)}
+    writes = {"update": {"Gym": {"start": {"days_from_today": 1, "time": "21:00"}}}}
+    problems, wrong = _check(before, after, writes, {"Gym": "gym"})
+    assert wrong
+    assert "reminder_minutes_before" in problems[0]
+
+
+def test_wrong_reminder_value_is_a_silent_wrong_write() -> None:
+    before = {"gym": _event_row(reminder=30)}
+    after = {"gym": _event_row(reminder=60)}
+    problems, wrong = _check(before, after, {"update": {"Gym": {"reminder": 15}}}, {"Gym": "gym"})
+    assert wrong
+    assert "reminder 60 != 15" in problems[0]
+
+
+async def test_reminder_mismatch_fails(session) -> None:
+    event = await _make_event(session)
+    grader = _Grader(session, now=_now())
+    utterance = {
+        "id": "x",
+        "expected_command": "create_event",
+        "expect_action": True,
+        "expect_reminder": None,
+    }
+    response = _response(action=ActionResult(command="create_event", result={"id": str(event.id)}))
+    ok, notes, wrong = await grader.grade(utterance, response)
+    assert not ok
+    assert wrong
+    assert "reminder=30" in notes
 
 
 def test_missing_write_fails_without_being_a_wrong_write() -> None:

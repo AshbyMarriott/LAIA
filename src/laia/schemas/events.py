@@ -6,7 +6,17 @@ import uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    computed_field,
+    field_validator,
+    model_validator,
+)
+
+from laia.services.reminders import MAX_TIMED_MINUTES
+from laia.services.reminders import reminder_at as compute_reminder_at
 
 
 def _validate_iana_timezone(value: str) -> str:
@@ -25,6 +35,9 @@ class EventCreate(BaseModel):
     end_at: datetime
     timezone: str
     all_day: bool = False
+    # Leave unset for the default reminder; null turns the reminder off.
+    # See laia.services.reminders for what the number means on an all-day event.
+    reminder_minutes_before: int | None = Field(default=None, ge=0, le=MAX_TIMED_MINUTES)
 
     @field_validator("timezone")
     @classmethod
@@ -46,6 +59,9 @@ class EventUpdate(BaseModel):
     end_at: datetime | None = None
     timezone: str | None = None
     all_day: bool | None = None
+    # Leave unset to keep the reminder; null turns the reminder off.
+    # See laia.services.reminders for what the number means on an all-day event.
+    reminder_minutes_before: int | None = Field(default=None, ge=0, le=MAX_TIMED_MINUTES)
 
     @field_validator("timezone")
     @classmethod
@@ -66,8 +82,20 @@ class EventRead(BaseModel):
     end_at: datetime
     timezone: str
     all_day: bool
+    reminder_minutes_before: int | None
     created_at: datetime
     updated_at: datetime
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def reminder_at(self) -> datetime | None:
+        """When the reminder fires, or null when it is off."""
+        return compute_reminder_at(
+            start_at=self.start_at,
+            timezone=self.timezone,
+            all_day=self.all_day,
+            minutes=self.reminder_minutes_before,
+        )
 
 
 class EventList(BaseModel):
