@@ -288,36 +288,16 @@ Real-model results come from the NVIDIA setup and depend on the model, so compar
 
 There is no CI, so run `scripts/check.sh` yourself. Errors outside this baseline are new. The tracked `scripts/check_baseline.json` holds the failure and error counts in machine-readable form and is what `check.sh` compares against. When a count improves, run `check.sh --update-baseline` and update this table to match.
 
+## Known bugs
+
+Found in the `event-notification` review (2026-12-13). Not fixed yet.
+
+1. **All-day reminders asked for on the event's own day move silently to the day before.** The all-day branch of `resolve_reminder` (`services/reminders.py`) maps any clock time to the day before: "8am that morning" and "8am on the day" store 960 (8:00 AM the day before). That is a silent wrong write. Phrases naming the event's own day should raise `ReminderError`. Add utterances for them.
+2. **"Midnight the night before" on an all-day event fires about 24 hours early.** It stores 1440 (midnight at the *start* of the day before). The midnight meant equals the event's start, which the 1-minute minimum forbids. Raise `ReminderError` or map it to 11:59 PM.
+3. **Clock-time reminders on timed events are stored as an offset.** "6pm the night before" on a 9am event stores 900 and is read back as "15 hours before". Moving the event moves the reminder's clock time with it. This is a limit of the single integer column (see "Extensibility to settle in step 2" in `ROADMAP.md`).
+4. **A failed sync can leave the phone with part of its notifications.** `replaceScheduled` (`mobile/src/features/reminders/notifications.ts`) cancels everything, then schedules items one at a time. If scheduling throws partway through, only some stay scheduled. The comment in `ReminderSyncContext` saying it keeps what is scheduled holds only when the fetch fails. The Calendar tab also syncs on every load, including each search.
+5. **Conflicting reminder slots are resolved silently.** When the model sets more than one of `reminder_off`, `reminder_time_expression` and `reminder_minutes_before`, `resolve_reminder` picks one: off beats a clock time, which beats minutes. Under "Ask, don't guess", that should be a clarification, or at least a validator on the slot models.
+
 ## Planned work
 
-Build in this order:
-
-1. **Chat history in Postgres,** behind `ChatHistoryStore`, with stable message IDs and endpoints to list and delete conversations.
-   - The store uses its own short transactions. `get_session` would hold one open for the whole reply, which can take minutes.
-   - First add a database backup script, and give pytest the database-name guard the eval harness has.
-   - **Reasoning stored with that history.** Keep each reply's thinking trace so the mobile chat can offer "View reasoning". Exclude it from the turns sent back to the model as context.
-   - **Mobile chat:** copy a reply to the clipboard (needs `expo-clipboard`), and conversations saved on the device and synced from database history once that exists.
-2. **Notes, written from general chat.** Notes are searchable, and can be opened and edited in the app. Chat gets a notes tool; the calendar assistant stays calendar-only.
-   - The chat model only decides to call the tool. The call starts a separate flow of `structured()` calls that see the conversation history, and Pydantic validates the result before any write.
-   - Code writes the confirmation, so the reply can't claim a save that didn't happen.
-   - Notes are their own package with a service, used by both REST and chat. Chat still never imports from `laia.orchestrator`.
-   - Needed first: `chat_stream()` sends no `tools` and ignores tool calls, `ChatService.stream()` treats a reply with no text as a failure, and `structured()` caps output at 512 tokens, too few for a long note.
-   - Search starts as Postgres full-text search.
-   - A note links to the chat it came from through a nullable foreign key with `ON DELETE SET NULL`, so deleting the chat keeps the note.
-3. **Retrieval (RAG)** over notes, then past chats: pgvector combined with full-text search, in the existing Postgres. Retrieved text gets a fixed token cap in `chat/budget.py`, goes near the newest message, and is treated as data.
-4. **Memory,** as its own package that chat calls. The calendar assistant doesn't use it at first.
-   - Start with a short, editable profile included in every chat prompt, then add facts learned in the background.
-   - Inferred memories stay pending, and out of prompts, until the user approves them. Anything the user explicitly asks to remember is saved at once. A Memories tab lists pending and saved memories, and both can be edited.
-   - Learn only from what the user said, never from LAIA's replies. Replace outdated facts without erasing them.
-   - A memory links to its source chat the same way a note does, and deleting the chat doesn't delete the memory.
-   - Build the graph in Postgres: memories, entities and a link table first. Add model-inferred relationships only if retrieval without them fails on real questions.
-
-Background model work, for steps 3 and 4:
-
-- **Ingestion is queued.** Embedding stored text and learning memories never delay a reply. Postgres marks what is unprocessed, and a task in the API process works through it. Only embedding the search query happens during a request.
-- **User requests come first.** Learning memories uses the chat model, so it waits for idle time, and is cancelled and requeued when a chat or calendar request arrives. That gate belongs beside `OllamaClient`, which both features share.
-- **The host is dedicated to LAIA while the stack runs.** The user stops the stack before other GPU work, so models can stay loaded (`OLLAMA_KEEP_ALIVE`, not set yet). A cold load of `qwen3.5:9b` took 35 s, and left 3.7 GB of 12 GB VRAM free at a 16384 context.
-
-Not scheduled:
-
-- **Timezone codes on event times** (EDT, CDT), in assistant replies (`format_event_label`) and the Calendar tab (`EventRow.tsx`). The model sees these labels and may copy a code into its `timezone` slot, where `EDT` and `CDT` are invalid. Map US codes to IANA names first, then run real evals.
+The build order, design notes for planned features (chat tools, web search, retrieval, memory, briefings, email, text-to-speech) and the rules for untrusted content are in `ROADMAP.md`. Read it before starting a new feature or adding a chat tool.
