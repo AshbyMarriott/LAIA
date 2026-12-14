@@ -99,7 +99,9 @@ cd mobile && npm ci && npm run ios:release
 Both of these **drop every table** in the database they target:
 
 - **Eval harness:** resets the database before each utterance. It uses `--database-url`, falling back to `DATABASE_URL`, and refuses any database whose name lacks `test` or `eval`. Don't test that guard by pointing the harness at a real database; `test_eval_harness.py` covers it. `Dockerfile.api` doesn't copy `evals/`, so real-model runs use the `evals` Compose service, which mounts it and uses `laia_evals`.
-- **pytest:** has no such guard. `tests/conftest.py` only sets `DATABASE_URL` if it is unset, so an exported value wins over the default, `laia_test` on port 5432. Check your shell before running tests.
+- **pytest:** refuses to start unless the database name contains `test` (`tests/db_guard.py`, checked in `pytest_configure`). `tests/conftest.py` only sets `DATABASE_URL` if it is unset, so an exported value wins over the default, `laia_test` on port 5433. Don't test the guard against a real database; `test_db_guard.py` covers it with a host that can't resolve. `scripts/check.py` applies the same rule before starting the test container.
+
+Before a change that adds a migration, back up the real database with `scripts/backup_db.sh` (read-only; writes `local/backups/`). The API runs migrations when it starts.
 
 `.env` values are ignored by pytest for `DATABASE_URL`. `.env.example` uses host `postgres`, which only resolves inside Compose, so `alembic` and eval commands run outside a container need an explicit `localhost` URL. The Compose `postgres` service publishes no port by default.
 

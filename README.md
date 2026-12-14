@@ -164,6 +164,25 @@ PYTHONPATH=src python scripts/laia_chat.py -i
 PYTHONPATH=src python scripts/laia_chat.py "What do I have tomorrow?"
 ```
 
+## Backup and restore
+
+The database holds your events and chat history. Back it up from the running stack:
+
+```bash
+scripts/backup_db.sh            # writes local/backups/laia-<timestamp>.dump
+scripts/backup_db.sh --keep 14  # also deletes all but the 14 newest dumps
+```
+
+Dumps are compressed `pg_dump` files, readable only by you. They contain every conversation, so keep them private. The script prints the restore command; restoring replaces the database's current contents:
+
+```bash
+docker compose stop api
+docker compose exec -T postgres pg_restore -U laia -d laia --clean --if-exists --no-owner <local/backups/laia-<timestamp>.dump
+docker compose start api
+```
+
+Take a backup before pulling changes that add a migration: the API applies migrations when it starts.
+
 ## Postman
 
 Import [`postman/LAIA.postman_collection.json`](postman/LAIA.postman_collection.json).
@@ -171,11 +190,13 @@ Import [`postman/LAIA.postman_collection.json`](postman/LAIA.postman_collection.
 ## Tests
 
 ```bash
-# Requires local Postgres with databases laia / laia_test (or Compose postgres published)
-export DATABASE_URL=postgresql+asyncpg://laia:laia@localhost:5432/laia_test
-export LAIA_API_KEY=test-api-key
-PYTHONPATH=src pytest tests/ -v
+# Disposable test database (see CLAUDE.md); the tests use it by default
+docker run -d --name laia-test-postgres -p 127.0.0.1:5433:5432 \
+  -e POSTGRES_USER=laia -e POSTGRES_PASSWORD=laia -e POSTGRES_DB=laia_test postgres:16
+.venv/bin/pytest tests -q
 ```
+
+The tests drop every table in `DATABASE_URL`, which defaults to `laia_test` on port 5433. pytest refuses to start if the database's name doesn't contain `test`, so an exported URL for the real database can't be wiped.
 
 ### All checks at once
 

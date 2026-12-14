@@ -12,9 +12,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 # Configure test settings before importing the app.
 os.environ.setdefault("LAIA_API_KEY", "test-api-key")
+# Port 5433: the laia-test-postgres container from CLAUDE.md, which check.sh also uses.
 os.environ.setdefault(
     "DATABASE_URL",
-    "postgresql+asyncpg://laia:laia@localhost:5432/laia_test",
+    "postgresql+asyncpg://laia:laia@localhost:5433/laia_test",
 )
 os.environ.setdefault("LAIA_TIMEZONE", "America/Chicago")
 os.environ.setdefault("OLLAMA_BASE_URL", "http://localhost:11434")
@@ -25,8 +26,16 @@ os.environ.setdefault("LOG_LEVEL", "WARNING")
 from laia.config import get_settings
 from laia.db import Base, get_session
 from laia.main import create_app
+from tests.db_guard import unsafe_test_database_reason
 
 get_settings.cache_clear()
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    # Before any test runs: the engine fixture drops every table in DATABASE_URL.
+    reason = unsafe_test_database_reason(os.environ["DATABASE_URL"])
+    if reason:
+        pytest.exit(reason, returncode=pytest.ExitCode.USAGE_ERROR)
 
 
 @pytest.fixture(scope="session")
