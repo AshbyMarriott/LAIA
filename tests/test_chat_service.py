@@ -1,4 +1,4 @@
-"""ChatService with a fake model and the in-memory store."""
+"""ChatService with a fake model and the Postgres store on the test database."""
 
 from __future__ import annotations
 
@@ -7,36 +7,40 @@ import pytest
 from laia.chat.budget import ChatInputTooLong
 from laia.chat.config import ChatSettings
 from laia.chat.service import ChatCompleted, ChatDelta, ChatService, ChatStarted
-from laia.chat.store import InMemoryChatHistoryStore
+from laia.chat.store import PostgresChatHistoryStore
 from laia.services.ollama import ChatChunk, ChatMessage, OllamaError
 from tests.chat_fakes import FakeChatModel
 
 
-def make_service(**settings) -> tuple[ChatService, FakeChatModel, InMemoryChatHistoryStore]:
+def make_service(
+    store: PostgresChatHistoryStore, **settings
+) -> tuple[ChatService, FakeChatModel, PostgresChatHistoryStore]:
     model = FakeChatModel()
-    store = InMemoryChatHistoryStore(ttl_minutes=10)
     defaults = {"model": "chat-model", "system_prompt": "SYS"}
     # _env_file=None: the developer's .env must not change test results.
     service = ChatService(model, store, ChatSettings(_env_file=None, **(defaults | settings)))
     return service, model, store
 
 
-async def test_stream_yields_started_deltas_completed() -> None:
-    service, model, _ = make_service()
+async def test_stream_yields_started_deltas_completed(chat_store: PostgresChatHistoryStore) -> None:
+    service, model, _ = make_service(chat_store)
     model.enqueue("Hel", "lo ")
 
     events = [e async for e in service.stream("hi", "c1")]
 
-    assert events == [
-        ChatStarted("c1"),
-        ChatDelta("Hel"),
-        ChatDelta("lo "),
-        ChatCompleted("c1", "Hello", truncated=False),
-    ]
+    assert events[:3] == [ChatStarted("c1"), ChatDelta("Hel"), ChatDelta("lo ")]
+    completed = events[3]
+    assert isinstance(completed, ChatCompleted)
+    assert (completed.conversation_id, completed.reply, completed.truncated) == (
+        "c1",
+        "Hello",
+        False,
+    )
+    assert len(events) == 4
 
 
-async def test_new_conversation_gets_an_id() -> None:
-    service, model, _ = make_service()
+async def test_new_conversation_gets_an_id(chat_store: PostgresChatHistoryStore) -> None:
+    service, model, _ = make_service(chat_store)
     model.enqueue("hello")
 
     result = await service.reply("hi")
@@ -45,8 +49,8 @@ async def test_new_conversation_gets_an_id() -> None:
     assert result.reply == "hello"
 
 
-async def test_prompt_is_system_then_history_then_message() -> None:
-    service, model, _ = make_service(history_turns=2)
+async def test_prompt_is_system_then_history_then_message(chat_store: PostgresChatHistoryStore) -> None:
+    service, model, _ = make_service(chat_store, history_turns=2)
     model.enqueue("a1")
     model.enqueue("a2")
     model.enqueue("a3")
@@ -63,8 +67,8 @@ async def test_prompt_is_system_then_history_then_message() -> None:
     ]
 
 
-async def test_history_turns_zero_sends_no_history() -> None:
-    service, model, _ = make_service(history_turns=0)
+async def test_history_turns_zero_sends_no_history(chat_store: PostgresChatHistoryStore) -> None:
+    service, model, _ = make_service(chat_store, history_turns=0)
     model.enqueue("a1")
     model.enqueue("a2")
 
@@ -74,8 +78,8 @@ async def test_history_turns_zero_sends_no_history() -> None:
     assert [m.role for m in model.calls[1]["messages"]] == ["system", "user"]
 
 
-async def test_settings_are_passed_to_the_model() -> None:
-    service, model, _ = make_service(temperature=0.2, max_tokens=123, think=True)
+async def test_settings_are_passed_to_the_model(chat_store: PostgresChatHistoryStore) -> None:
+    service, model, _ = make_service(chat_store, temperature=0.2, max_tokens=123, think=True)
     model.enqueue("ok")
 
     await service.reply("hi", "c1")
@@ -87,8 +91,8 @@ async def test_settings_are_passed_to_the_model() -> None:
     assert call["think"] is True
 
 
-async def test_temperature_defaults_to_none() -> None:
-    service, model, _ = make_service()
+async def test_temperature_defaults_to_none(chat_store: PostgresChatHistoryStore) -> None:
+    service, model, _ = make_service(chat_store)
     model.enqueue("ok")
 
     await service.reply("hi", "c1")
@@ -96,8 +100,8 @@ async def test_temperature_defaults_to_none() -> None:
     assert model.calls[0]["temperature"] is None
 
 
-async def test_request_think_overrides_setting() -> None:
-    service, model, _ = make_service(think=False)
+async def test_request_think_overrides_setting(chat_store: PostgresChatHistoryStore) -> None:
+    service, model, _ = make_service(chat_store, think=False)
     model.enqueue("ok")
     model.enqueue("ok")
 
@@ -107,8 +111,8 @@ async def test_request_think_overrides_setting() -> None:
     assert [c["think"] for c in model.calls] == [True, False]
 
 
-async def test_unset_model_uses_core_ollama_model() -> None:
-    service, model, _ = make_service(model=None)
+async def test_unset_model_uses_core_ollama_model(chat_store: PostgresChatHistoryStore) -> None:
+    service, model, _ = make_service(chat_store, model=None)
     model.enqueue("ok")
 
     await service.reply("hi", "c1")
@@ -117,19 +121,67 @@ async def test_unset_model_uses_core_ollama_model() -> None:
     assert model.calls[0]["model"] == "qwen2.5:7b"
 
 
-async def test_thinking_never_reaches_the_reply() -> None:
-    service, model, store = make_service()
-    model.enqueue(ChatChunk(thinking="secret reasoning"), "answer")
+async def test_thinking_is_stored_but_never_in_the_reply_or_the_prompt(
+    chat_store: PostgresChatHistoryStore,
+) -> None:
+    service, model, store = make_service(chat_store)
+    model.enqueue(ChatChunk(thinking="secret "), ChatChunk(thinking="reasoning"), "answer")
+    model.enqueue("ok")
 
     events = [e async for e in service.stream("hi", "c1")]
+    await service.reply("next", "c1")
 
-    assert ChatCompleted("c1", "answer") in events
+    completed = events[-1]
+    assert isinstance(completed, ChatCompleted)
+    assert completed.reply == "answer"
+    assert completed.reasoning == "secret reasoning"
     assert all("secret" not in getattr(e, "text", "") for e in events)
-    assert [t.content for t in await store.recent_turns("c1", 10)] == ["hi", "answer"]
+    # The next prompt carries the reply without its reasoning.
+    assert all("secret" not in m.content for m in model.calls[1]["messages"])
+    detail = await store.get_conversation("c1")
+    assert detail is not None
+    assert detail.messages[1].reasoning == "secret reasoning"
 
 
-async def test_empty_reply_raises_and_records_nothing() -> None:
-    service, model, store = make_service()
+async def test_reasoning_is_discarded_when_storing_it_is_off(
+    chat_store: PostgresChatHistoryStore,
+) -> None:
+    service, model, store = make_service(chat_store, store_reasoning=False)
+    model.enqueue(ChatChunk(thinking="secret reasoning"), "answer")
+
+    result = await service.reply("hi", "c1")
+
+    assert result.reasoning is None
+    detail = await store.get_conversation("c1")
+    assert detail is not None
+    assert [m.reasoning for m in detail.messages] == [None, None]
+
+
+async def test_reply_without_thinking_has_no_reasoning(
+    chat_store: PostgresChatHistoryStore,
+) -> None:
+    service, model, _ = make_service(chat_store)
+    model.enqueue(ChatChunk(thinking="  "), "answer")
+
+    assert (await service.reply("hi", "c1")).reasoning is None
+
+
+async def test_completed_carries_the_stored_ids_and_model(
+    chat_store: PostgresChatHistoryStore,
+) -> None:
+    service, model, store = make_service(chat_store, model="qwen3.5:9b")
+    model.enqueue("hello")
+
+    result = await service.reply("hi", "c1")
+
+    detail = await store.get_conversation("c1")
+    assert detail is not None
+    assert [m.id for m in detail.messages] == [result.user_message_id, result.message_id]
+    assert detail.messages[1].model == "qwen3.5:9b"
+
+
+async def test_empty_reply_raises_and_records_nothing(chat_store: PostgresChatHistoryStore) -> None:
+    service, model, store = make_service(chat_store)
     model.enqueue("  ")
 
     with pytest.raises(OllamaError, match="empty reply"):
@@ -137,16 +189,16 @@ async def test_empty_reply_raises_and_records_nothing() -> None:
     assert await store.recent_turns("c1", 10) == []
 
 
-async def test_empty_reply_after_thinking_names_the_budget() -> None:
-    service, model, _ = make_service()
+async def test_empty_reply_after_thinking_names_the_budget(chat_store: PostgresChatHistoryStore) -> None:
+    service, model, _ = make_service(chat_store)
     model.enqueue(ChatChunk(thinking="long reasoning"))
 
     with pytest.raises(OllamaError, match="CHAT_MAX_TOKENS"):
         await service.reply("hi", "c1")
 
 
-async def test_failure_mid_stream_records_nothing() -> None:
-    service, model, store = make_service()
+async def test_failure_mid_stream_records_nothing(chat_store: PostgresChatHistoryStore) -> None:
+    service, model, store = make_service(chat_store)
     model.enqueue("partial", OllamaError("connection dropped"))
 
     with pytest.raises(OllamaError):
@@ -154,8 +206,8 @@ async def test_failure_mid_stream_records_nothing() -> None:
     assert await store.recent_turns("c1", 10) == []
 
 
-async def test_abandoned_stream_records_nothing() -> None:
-    service, model, store = make_service()
+async def test_abandoned_stream_records_nothing(chat_store: PostgresChatHistoryStore) -> None:
+    service, model, store = make_service(chat_store)
     model.enqueue("one", "two")
 
     stream = service.stream("hi", "c1")
@@ -167,14 +219,14 @@ async def test_abandoned_stream_records_nothing() -> None:
     assert await store.recent_turns("c1", 10) == []
 
 
-async def test_truncated_reply_is_returned_flagged_and_stored() -> None:
-    service, model, store = make_service()
+async def test_truncated_reply_is_returned_flagged_and_stored(chat_store: PostgresChatHistoryStore) -> None:
+    service, model, store = make_service(chat_store)
     model.enqueue("The answer is", done_reason="length")
     model.enqueue("ok")
 
     result = await service.reply("hi", "c1")
 
-    assert result == ChatCompleted("c1", "The answer is", truncated=True)
+    assert (result.reply, result.truncated) == ("The answer is", True)
     turns = await store.recent_turns("c1", 10)
     assert [(t.content, t.truncated) for t in turns] == [("hi", False), ("The answer is", True)]
     # The partial reply goes back to the model as context like any other.
@@ -182,8 +234,8 @@ async def test_truncated_reply_is_returned_flagged_and_stored() -> None:
     assert model.calls[1]["messages"][2] == ChatMessage("assistant", "The answer is")
 
 
-async def test_empty_truncated_reply_still_fails() -> None:
-    service, model, store = make_service()
+async def test_empty_truncated_reply_still_fails(chat_store: PostgresChatHistoryStore) -> None:
+    service, model, store = make_service(chat_store)
     model.enqueue(ChatChunk(thinking="reasoning..."), done_reason="length")
 
     with pytest.raises(OllamaError, match="CHAT_MAX_TOKENS"):
@@ -191,9 +243,9 @@ async def test_empty_truncated_reply_still_fails() -> None:
     assert await store.recent_turns("c1", 10) == []
 
 
-async def test_history_is_trimmed_to_the_prompt_budget() -> None:
+async def test_history_is_trimmed_to_the_prompt_budget(chat_store: PostgresChatHistoryStore) -> None:
     # 1124 of window, 100 for the reply: 1024 for the prompt.
-    service, model, _ = make_service(context_tokens=1124, max_tokens=100, history_turns=50)
+    service, model, _ = make_service(chat_store, context_tokens=1124, max_tokens=100, history_turns=50)
     long_reply = "r" * 1200  # about 408 tokens each
     for _ in range(3):
         model.enqueue(long_reply)
@@ -207,8 +259,8 @@ async def test_history_is_trimmed_to_the_prompt_budget() -> None:
     assert [m.role for m in sent] == ["system", "user", "assistant", "user", "assistant", "user"]
 
 
-async def test_message_too_long_fails_before_calling_the_model() -> None:
-    service, model, store = make_service(context_tokens=1124, max_tokens=100)
+async def test_message_too_long_fails_before_calling_the_model(chat_store: PostgresChatHistoryStore) -> None:
+    service, model, store = make_service(chat_store, context_tokens=1124, max_tokens=100)
 
     with pytest.raises(ChatInputTooLong):
         await service.reply("m" * 5000, "c1")
@@ -217,8 +269,8 @@ async def test_message_too_long_fails_before_calling_the_model() -> None:
     assert await store.recent_turns("c1", 10) == []
 
 
-async def test_system_prompt_names_the_model_in_use() -> None:
-    service, model, _ = make_service(model="qwen3.5:9b", system_prompt="Model: {model}.")
+async def test_system_prompt_names_the_model_in_use(chat_store: PostgresChatHistoryStore) -> None:
+    service, model, _ = make_service(chat_store, model="qwen3.5:9b", system_prompt="Model: {model}.")
     model.enqueue("ok")
 
     await service.reply("hi", "c1")

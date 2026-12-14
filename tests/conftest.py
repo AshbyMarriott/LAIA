@@ -23,6 +23,8 @@ os.environ.setdefault("OLLAMA_MODEL", "qwen2.5:7b")
 os.environ.setdefault("CONVERSATION_TTL_MINUTES", "15")
 os.environ.setdefault("LOG_LEVEL", "WARNING")
 
+import laia.chat.models  # noqa: F401  (registers the chat tables for create_all)
+from laia.chat.store import PostgresChatHistoryStore
 from laia.config import get_settings
 from laia.db import Base, get_session
 from laia.main import create_app
@@ -65,6 +67,14 @@ async def session(engine) -> AsyncGenerator[AsyncSession, None]:
     async with factory() as sess:
         yield sess
         await sess.rollback()
+
+
+@pytest_asyncio.fixture
+async def chat_store(engine) -> PostgresChatHistoryStore:
+    """The real chat history store, bound to the test database."""
+    return PostgresChatHistoryStore(
+        async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+    )
 
 
 @pytest_asyncio.fixture

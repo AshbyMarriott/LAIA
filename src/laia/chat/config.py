@@ -56,7 +56,9 @@ class ChatSettings(BaseSettings):
     max_tokens: int = Field(default=4096, gt=0)
     # Most recent stored turns sent to the model, user and assistant counted separately.
     history_turns: int = Field(default=20, ge=0)
-    history_ttl_minutes: int = Field(default=720, gt=0)
+    # Keep each reply's thinking trace in chat history, for "View reasoning" in the app. It is
+    # never sent back to the model. Off: reasoning is discarded once the reply is complete.
+    store_reasoning: bool = True
     system_prompt: str = DEFAULT_SYSTEM_PROMPT
     # Write each request, with its full prompt and reasoning, to a JSONL file. See debug_log.py.
     debug_log: bool = False

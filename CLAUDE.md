@@ -113,7 +113,7 @@ src/laia/
   config.py                Settings from env and .env (cached by get_settings)
   db.py                    Async engine; get_session commits after the request
   api/                     Thin routers: events, assistant, health, auth (X-API-Key)
-  chat/                    General chat feature: config, store, service, schemas, router
+  chat/                    General chat feature: config, models, store, service, schemas, router
   notifications/           Schedule of reminders and morning summaries for the phone
   orchestrator/pipeline.py NL flow and pending-state handlers (the largest module)
   orchestrator/prompts.py  System prompts for each structured LLM call
@@ -125,7 +125,7 @@ src/laia/
   services/formatting.py   Day and clock wording shared by replies and notifications
   services/conversation.py In-memory pending state with TTL
   services/ollama.py       Ollama client: structured() for calendar, chat_stream() for chat
-alembic/                   Migrations: 001_create_events, 002_add_event_reminders
+alembic/                   Migrations: 001_create_events, 002_add_event_reminders, 003_create_chat_history
 tests/                     pytest; tests/fakes.py holds the FakeOllama queue stub
 evals/                     Utterance suites, harness, mock model, MODEL_BAKEOFF.md
 mobile/                    Expo Router app (SDK 58): chat, assistant, calendar, settings, notifications
@@ -177,9 +177,13 @@ A self-contained feature package, the pattern for new features. It shares only i
 - **Keep features apart.** Chat never imports from `laia.orchestrator`, and the orchestrator never imports from chat. A change to one must not need a change to the other.
 - **`ChatService.stream()` is the core.** It yields `ChatStarted`, `ChatDelta`s and `ChatCompleted`. `reply()` collects it for the JSON endpoint. A future SSE endpoint should relay `stream()`, not reimplement it.
 - **History is written only after a complete, non-empty reply**, as one `append_exchange`. A failed or abandoned stream records nothing.
-- **`ChatHistoryStore` is the seam for Postgres.** It is an async Protocol; swap the implementation in `get_chat_store()`.
+- **History lives in Postgres** (`chat_conversations`, `chat_messages`; ORM in `chat/models.py`, not `laia/models/`) behind the `ChatHistoryStore` Protocol. `PostgresChatHistoryStore` is the only implementation; `get_chat_store()` is a FastAPI dependency. It is kept until the user deletes it: no TTL, no cap.
+- **The store opens its own short transactions** from `async_session_factory`, never `get_session`, which would hold a transaction open for a reply that can take minutes. A database error becomes 503, and nothing is stored, so the client can resend.
+- **Message order is `chat_messages.seq`,** an identity column; timestamps can tie. `append_exchange` flushes the user message before the reply so the order is right.
+- **Reasoning is stored with assistant replies but never sent back to the model.** `recent_turns`, which feeds the prompt, doesn't select the column; `test_thinking_is_stored_but_never_in_the_reply_or_the_prompt` checks it. `CHAT_STORE_REASONING=false` discards it. The POST response and the conversation endpoints return what was stored.
+- **Conversation endpoints:** `GET /api/chat/conversations` (newest first, opaque `cursor` over `(updated_at, id)`), `GET` and `DELETE /api/chat/conversations/{id}`. An unknown `conversation_id` on `POST /api/chat` starts a conversation with that id, so a reply still being written when its conversation is deleted recreates it with just that exchange. Titles are the first user message, cut by code.
 - **Chat history uses native role messages**, unlike calendar prompts, which JSON-encode history into one prompt. That's deliberate: chat has no structured output to protect.
-- **Tests use `tests/chat_fakes.py` (`FakeChatModel`)**, not the calendar's `FakeOllama`. `test_chat_api.py` overrides `get_chat_service` and needs no database.
+- **Tests use `tests/chat_fakes.py` (`FakeChatModel`, `seed_conversation`)**, not the calendar's `FakeOllama`. Store, service and API tests run against the real store on the test database through the `chat_store` fixture; there is no in-memory store. `test_chat_api.py` overrides both `get_chat_store` and `get_chat_service`.
 
 ### Settings
 
@@ -192,13 +196,13 @@ A self-contained feature package, the pattern for new features. It shares only i
 - **The context window is budgeted in `chat/budget.py`.** The prompt gets `CHAT_CONTEXT_TOKENS − CHAT_MAX_TOKENS`, and history is trimmed newest-first to fit. A message that can't fit raises `ChatInputTooLong` (413) before any model call. Tokens are estimated at 3 characters each plus 8 per message, which erred high in live tests (estimate 183 against 124 real).
 - **Chat's context size must match Ollama's.** Compose sets `CHAT_CONTEXT_TOKENS` from the same `OLLAMA_CONTEXT_LENGTH` it gives the `ollama` service; a native Ollama needs the value set separately. Don't send a chat-specific `num_ctx`: a context size that differs from the calendar's makes Ollama reload the model on every switch.
 - **`OLLAMA_CONTEXT_LENGTH` defaults to 16384 so Continue works.** The cut-off reply must fit the prompt budget. At 8192, a reply cut off at the full 4,096 tokens was trimmed from history, and Continue arrived with no context (tested live). qwen3.5:9b caches keys and values in only 8 of its 32 layers (4 KV heads × 256 wide, f16): 32 KiB per token, so 16384 costs 512 MiB, measured +249 MiB over 8192. A model with every layer attending costs far more per token (qwen2.5:7b: about 56 KiB).
-- **Always send `think`.** Ollama turns thinking on by default for models that support it (qwen3.5 does). The trace comes back in `message.thinking`, never in `content`, but costs 10 to 20 times the tokens. `CHAT_MAX_TOKENS` must cover thinking plus the reply. The service counts the trace's characters and discards it; only the opt-in debug log keeps it.
+- **Always send `think`.** Ollama turns thinking on by default for models that support it (qwen3.5 does). The trace comes back in `message.thinking`, never in `content`, but costs 10 to 20 times the tokens. `CHAT_MAX_TOKENS` must cover thinking plus the reply. The service stores the trace with the reply (unless `CHAT_STORE_REASONING=false`) and keeps it out of later prompts.
 - **Truncated replies are kept.** A reply that stops at `CHAT_MAX_TOKENS` (`done_reason: "length"`) is returned with `truncated: true` and stored with `ChatTurn.truncated`. This is a deliberate product choice: a partial reply beats a failure. Only an empty reply (thinking used the whole budget) fails with 502.
 - **Long replies degenerate.** Both 4,096-token test replies ended in lists of loose words. The model's own `presence_penalty` of 1.5 is a suspect, but this isn't confirmed.
 
 ### Debug log
 
-- **It is opt-in (`CHAT_DEBUG_LOG`) and separate from `LOG_LEVEL`,** because it puts full conversations and reasoning on disk. Keep it that way. The INFO `chat_reply` line holds no message text.
+- **It is opt-in (`CHAT_DEBUG_LOG`) and separate from `LOG_LEVEL`,** because it puts full conversations and reasoning on disk. Keep it that way. The INFO `chat_reply` line holds no message text; its `history_ms` and `store_ms` give the database's share of `latency_ms`.
 - **`chat/debug_log.py` writes one record per request, whatever the outcome.** `stream()` fills a `ChatDebugRecord` and writes it in a `finally`. Outcomes are `completed`, `truncated`, `too_long`, `failed` and `abandoned`. A client disconnect arrives as `GeneratorExit` or `CancelledError`, which aren't `Exception`s, so it keeps the default `abandoned`.
 - **`reply()` wraps `stream()` in `aclosing`** so the record is written straight away, not at garbage collection. Recording is synchronous and never raises, because it runs while a request may be cancelled.
 - **Read the logs with `scripts/chat_log.py`.** Tests use `MemoryRecorder`.

@@ -126,7 +126,14 @@ curl -s -X POST http://127.0.0.1:8000/api/chat \
   -d '{"message": "Explain what a vector database is in two sentences"}'
 ```
 
-The response is `{"conversation_id": "chat_...", "reply": "...", "truncated": false}`. Send `conversation_id` back to continue the conversation. Set `"think": true` on a request to have the model reason before replying: better on hard questions, but roughly 10 times slower. The reasoning is never returned.
+The response is:
+
+```json
+{"conversation_id": "chat_...", "reply": "...", "truncated": false,
+ "user_message_id": "<uuid>", "message_id": "<uuid>", "reasoning": null}
+```
+
+Send `conversation_id` back to continue the conversation. Set `"think": true` on a request to have the model reason before replying: better on hard questions, but roughly 10 times slower. The reasoning comes back in `reasoning` and is stored with the reply, but is never sent back to the model. Set `CHAT_STORE_REASONING=false` to discard it.
 
 The prompt and the reply share the model's context window (`OLLAMA_CONTEXT_LENGTH`, 16384 tokens by default), with `CHAT_MAX_TOKENS` of it reserved for the reply:
 
@@ -135,7 +142,15 @@ The prompt and the reply share the model's context window (`OLLAMA_CONTEXT_LENGT
 - A reply that reaches `CHAT_MAX_TOKENS` stops mid-way. It is still returned, with `"truncated": true`, and kept in history.
 - If the model fails, the endpoint returns 502.
 
-Chat history is kept in memory, so restarting the API clears it.
+Chat history is stored in Postgres and kept until you delete it, so it survives restarts and is included in [backups](#backup-and-restore):
+
+| Request | Result |
+|---|---|
+| `GET /api/chat/conversations?limit=50` | Conversations, most recently active first, titled by their first message. Pass `next_cursor` back as `cursor` for older ones |
+| `GET /api/chat/conversations/{id}` | One conversation with every message, reasoning included |
+| `DELETE /api/chat/conversations/{id}` | Deletes it and its messages (204) |
+
+If the database is unreachable, chat returns 503 and stores nothing.
 
 ### Chat debug log
 
@@ -301,7 +316,7 @@ the accompanying `*.summary.json`.
 | `CHAT_MAX_TOKENS` | Output budget per reply, thinking included (default 4096) |
 | `OLLAMA_CONTEXT_LENGTH` | Context window, set on Ollama and passed to chat as `CHAT_CONTEXT_TOKENS` (default 16384) |
 | `CHAT_HISTORY_TURNS` | Stored turns sent with each message (default 20) |
-| `CHAT_HISTORY_TTL_MINUTES` | Idle chat history TTL (default 720) |
+| `CHAT_STORE_REASONING` | Keep each reply's reasoning in chat history (default `true`) |
 | `CHAT_SYSTEM_PROMPT` | Replaces the default chat system prompt |
 | `CHAT_DEBUG_LOG` | Write full chat requests to `local/logs/chat` (default `false`) |
 

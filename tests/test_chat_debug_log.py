@@ -13,19 +13,21 @@ from laia.chat.budget import ChatInputTooLong
 from laia.chat.config import ChatSettings
 from laia.chat.debug_log import ChatDebugRecord, JsonlChatRecorder
 from laia.chat.service import ChatDelta, ChatService
-from laia.chat.store import InMemoryChatHistoryStore
+from laia.chat.store import PostgresChatHistoryStore
 from laia.logging_config import request_id_var
 from laia.services.ollama import ChatChunk, OllamaError
 from tests.chat_fakes import FakeChatModel, MemoryRecorder
 
 
-def make_service(**settings) -> tuple[ChatService, FakeChatModel, MemoryRecorder]:
+def make_service(
+    chat_store: PostgresChatHistoryStore, **settings
+) -> tuple[ChatService, FakeChatModel, MemoryRecorder]:
     model = FakeChatModel()
     recorder = MemoryRecorder()
     defaults = {"model": "chat-model", "system_prompt": "SYS"}
     service = ChatService(
         model,
-        InMemoryChatHistoryStore(ttl_minutes=10),
+        chat_store,
         ChatSettings(_env_file=None, **(defaults | settings)),
         recorder,
     )
@@ -35,8 +37,8 @@ def make_service(**settings) -> tuple[ChatService, FakeChatModel, MemoryRecorder
 # --- what the service records ---
 
 
-async def test_completed_request_records_prompt_reasoning_and_tokens() -> None:
-    service, model, recorder = make_service(think=True, temperature=0.4)
+async def test_completed_request_records_prompt_reasoning_and_tokens(chat_store: PostgresChatHistoryStore) -> None:
+    service, model, recorder = make_service(chat_store, think=True, temperature=0.4)
     model.enqueue("first")
     model.enqueue(
         ChatChunk(thinking="let me "),
@@ -67,11 +69,12 @@ async def test_completed_request_records_prompt_reasoning_and_tokens() -> None:
     assert (r.done_reason, r.prompt_tokens, r.output_tokens) == ("stop", 50, 9)
     assert r.estimated_prompt_tokens is not None
     assert r.latency_ms is not None
+    assert r.history_ms is not None and r.store_ms is not None
     assert r.error is None
 
 
-async def test_truncated_request_is_recorded_as_truncated() -> None:
-    service, model, recorder = make_service()
+async def test_truncated_request_is_recorded_as_truncated(chat_store: PostgresChatHistoryStore) -> None:
+    service, model, recorder = make_service(chat_store)
     model.enqueue("Partial", done_reason="length")
 
     await service.reply("hi", "c1")
@@ -81,8 +84,8 @@ async def test_truncated_request_is_recorded_as_truncated() -> None:
     assert recorder.records[0].reply == "Partial"
 
 
-async def test_too_long_is_recorded_without_calling_the_model() -> None:
-    service, model, recorder = make_service(context_tokens=1124, max_tokens=100)
+async def test_too_long_is_recorded_without_calling_the_model(chat_store: PostgresChatHistoryStore) -> None:
+    service, model, recorder = make_service(chat_store, context_tokens=1124, max_tokens=100)
 
     with pytest.raises(ChatInputTooLong):
         await service.reply("m" * 5000, "c1")
@@ -93,8 +96,8 @@ async def test_too_long_is_recorded_without_calling_the_model() -> None:
     assert model.calls == []
 
 
-async def test_failure_records_the_error_and_partial_reply() -> None:
-    service, model, recorder = make_service()
+async def test_failure_records_the_error_and_partial_reply(chat_store: PostgresChatHistoryStore) -> None:
+    service, model, recorder = make_service(chat_store)
     model.enqueue("half a ", OllamaError("connection dropped"))
 
     with pytest.raises(OllamaError):
@@ -106,8 +109,8 @@ async def test_failure_records_the_error_and_partial_reply() -> None:
     assert r.reply == "half a "
 
 
-async def test_empty_reply_records_the_reasoning_that_used_the_budget() -> None:
-    service, model, recorder = make_service()
+async def test_empty_reply_records_the_reasoning_that_used_the_budget(chat_store: PostgresChatHistoryStore) -> None:
+    service, model, recorder = make_service(chat_store)
     model.enqueue(ChatChunk(thinking="endless reasoning"), done_reason="length")
 
     with pytest.raises(OllamaError):
@@ -119,8 +122,8 @@ async def test_empty_reply_records_the_reasoning_that_used_the_budget() -> None:
     assert r.done_reason == "length"
 
 
-async def test_abandoned_stream_is_recorded_as_abandoned() -> None:
-    service, model, recorder = make_service()
+async def test_abandoned_stream_is_recorded_as_abandoned(chat_store: PostgresChatHistoryStore) -> None:
+    service, model, recorder = make_service(chat_store)
     model.enqueue("one", "two")
 
     stream = service.stream("hi", "c1")
@@ -135,11 +138,11 @@ async def test_abandoned_stream_is_recorded_as_abandoned() -> None:
     assert r.reply == "one"
 
 
-async def test_no_recorder_means_nothing_is_recorded() -> None:
+async def test_no_recorder_means_nothing_is_recorded(chat_store: PostgresChatHistoryStore) -> None:
     model = FakeChatModel()
     model.enqueue("ok")
     service = ChatService(
-        model, InMemoryChatHistoryStore(ttl_minutes=10), ChatSettings(_env_file=None)
+        model, chat_store, ChatSettings(_env_file=None)
     )
     assert (await service.reply("hi", "c1")).reply == "ok"
 

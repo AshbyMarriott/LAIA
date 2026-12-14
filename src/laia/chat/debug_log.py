@@ -55,6 +55,9 @@ class ChatDebugRecord:
     prompt_tokens: int | None = None
     output_tokens: int | None = None
     latency_ms: int | None = None
+    # Time spent reading history and writing the exchange, to confirm the database's share.
+    history_ms: int | None = None
+    store_ms: int | None = None
 
 
 class ChatRecorder(Protocol):
