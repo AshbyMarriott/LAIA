@@ -6,11 +6,7 @@ Planned features, their build order, and the design rules they share. Known bugs
 
 Build in this order. Every step from 2 on follows "Untrusted content and tools" below.
 
-1. **Chat history in Postgres,** behind `ChatHistoryStore`, with stable message IDs and endpoints to list and delete conversations.
-   - The store uses its own short transactions. `get_session` would hold one open for the whole reply, which can take minutes.
-   - First add a database backup script, and give pytest the database-name guard the eval harness has.
-   - **Reasoning stored with that history.** Keep each reply's thinking trace so the mobile chat can offer "View reasoning". Exclude it from the turns sent back to the model as context.
-   - **Mobile chat:** copy a reply to the clipboard (needs `expo-clipboard`), and conversations saved on the device and synced from database history once that exists.
+1. **Done: chat history in Postgres.** `chat_conversations` and `chat_messages` behind `ChatHistoryStore`, with stable message IDs, stored reasoning (never sent back to the model), and endpoints to list, read and delete conversations. Also `scripts/backup_db.sh`, a database-name guard in pytest, and on the phone: copy, View reasoning, History, and a device cache. See "General chat" in `CLAUDE.md`.
 2. **Tool support and trust rules,** before any tool exists.
    - `chat_stream()` sends no `tools` and ignores tool calls, and `ChatService.stream()` treats a reply with no text as a failure. Fix both.
    - Settle the items under "Extensibility to settle in step 2" below. At least the calendar handoff (structured outcome, waiting questions, chat context) and the server-side change signal come before the first tool that writes.

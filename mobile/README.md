@@ -5,7 +5,7 @@ Expo (React Native) client for the self-hosted LAIA assistant. The phone is a th
 ## Features
 
 - **Setup** — host URL + API key, with connection test (`/healthz` + `/api/health/ollama`)
-- **Chat** — general conversation with the local model (`POST /api/chat`). A **Think** switch asks the model to reason before replying (slower). Replies are shown as Markdown; images in them are never loaded. A reply cut off at the length limit gets a **Continue** button. **New chat** starts a fresh conversation.
+- **Chat** — general conversation with the local model (`POST /api/chat`). A **Think** switch asks the model to reason before replying (slower). Replies are shown as Markdown; images in them are never loaded. A reply cut off at the length limit gets a **Continue** button. Each reply can be copied, and **View reasoning** shows what the model thought first, as plain text. **New chat** starts a fresh conversation; the last one reopens when the app starts. **History** lists past chats from the server, newest first: tap one to continue it, or delete it.
 - **Assistant** — calendar requests in plain language (`POST /api/assistant/chat`) with `conversation_id`, cancelable long requests
 - **Pending UI** — confirmation (Yes/No), disambiguation (numbered choices), slot clarification
 - **Calendar** — event list and search via `GET /api/events`. Tap an event to change its reminder or delete it (after a confirmation).
@@ -90,7 +90,8 @@ Credentials are stored with **expo-secure-store** on iOS/Android (Keychain/Keyst
 
 ```text
 app/                 Expo Router screens (setup, chat, assistant, calendar, settings)
-src/features/chat/   General chat: screen, Markdown replies and API types (app/(tabs)/chat.tsx only routes to it)
+src/features/chat/   General chat: screen, history (app/chat-history.tsx), reply actions, Markdown replies,
+                     on-device cache and API types (app/(tabs)/chat.tsx only routes to it)
 src/features/reminders/  Notifications: sync, event screen (app/event/[id].tsx), summary settings
 src/api/             Typed HTTP client + error helpers
 src/storage/         Secure settings persistence
@@ -111,3 +112,5 @@ src/theme/           Colors
 - **A free Apple ID is enough.** Local notifications don't need the push entitlement, so `app.json` sets `enableRemoteNotifications: false` on the `expo-notifications` plugin. Without it the plugin adds `aps-environment`, which a free Apple ID can't sign.
 - **Android may deliver a few minutes late.** The app doesn't ask for exact-alarm permission, so Android can batch notifications to save battery.
 - **Adding notifications needed a native rebuild** (`expo-notifications` and `@react-native-community/datetimepicker`).
+- **Chat history needed one too** (`expo-clipboard` and `expo-file-system`). Run `npm ci` and rebuild after pulling it.
+- **Chats are kept on the server until you delete them.** The phone saves copies of the list and the 30 most recent chats in its app storage (`chat/` under the document directory), so they open at once and can be read offline. Copies refresh whenever the server answers and are removed when a chat is deleted. Pointing the app at a different host clears them. The web build keeps no copies.

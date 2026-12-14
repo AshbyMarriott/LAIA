@@ -144,6 +144,11 @@ export class LaiaClient {
     return this.request<T>(path, { signal });
   }
 
+  /** DELETE an API path, for feature modules that own their endpoint's types (see post). */
+  async delete(path: string, signal?: AbortSignal): Promise<void> {
+    return this.request<void>(path, { method: 'DELETE', signal });
+  }
+
   async chat(body: ChatRequest, signal?: AbortSignal): Promise<ChatResponse> {
     return this.request<ChatResponse>('/api/assistant/chat', {
       method: 'POST',

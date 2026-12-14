@@ -253,6 +253,7 @@ A self-contained feature package, the pattern for new features. It shares only i
 - **Mobile types are hand-written.** When a response schema changes, update `mobile/src/api/types.ts` too. Chat's types live in `mobile/src/features/chat/api.ts` and mirror `src/laia/chat/schemas.py`.
 - **Mobile features go in `mobile/src/features/<name>/`,** like `chat/`, with a one-line route file in `app/`. They share the client, theme and components in `src/` but not each other's code. The **Chat** tab is general chat; the calendar assistant is the **Assistant** tab (`app/(tabs)/assistant.tsx`).
 - **Cancelling a chat on the phone doesn't stop the server.** A non-streaming request runs to completion and its exchange still lands in history. The screen says so.
+- **The phone's chat cache is a copy** (`mobile/src/features/chat/cache.ts`, `expo-file-system`). The server is the source of truth: the cache refreshes whenever the server answers, a 404 removes a conversation, and a different host URL wipes it. Cache errors are swallowed, so chat works without it. `ChatScreen` reopens `lastOpenId` at launch, and History opens a chat with `/chat?open=<id>`. The cancelled reply above isn't in the phone's copy until the conversation is reopened.
 - **The app needs its own build, not Expo Go.** `react-native-enriched-markdown` has native code. `mobile/ios` and `mobile/android` are generated and gitignored, so make native changes in `app.json`. SDK upgrades no longer depend on the store version of Expo Go, but check the library's React Native compatibility table first.
 - **Chat replies are untrusted Markdown.** `MarkdownReply.tsx` never loads images, since a reply could use one to make the phone contact any server, and opens only `http`, `https` and `mailto` links. Image blocking works only with `flavor="github"`; keep it.
 - **Markdown extras are off in `package.json`** (`enriched-markdown`: code highlighting, math, video). Turning one on makes `npm install` download native assets and needs a rebuild. Math also needs `latexMath` in `MarkdownReply.tsx`.
@@ -277,11 +278,11 @@ A self-contained feature package, the pattern for new features. It shares only i
 - The default model is `qwen2.5:7b`. `OLLAMA_MODEL` in `.env` overrides it, so record which model produced any real eval result.
 - The API always uses the `two_call` pipeline. `single_call` is reachable only from the eval harness (`evals/MODEL_BAKEOFF.md`).
 
-## Baseline (2026-12-12)
+## Baseline (2026-12-13)
 
 | Check | Result |
 |-------|--------|
-| `pytest` | 496 passed |
+| `pytest` | 530 passed |
 | `ruff check .` | Clean |
 | `mypy` (strict) | Clean |
 | Mobile `typecheck` | Clean |
