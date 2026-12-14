@@ -12,9 +12,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 # Configure test settings before importing the app.
 os.environ.setdefault("LAIA_API_KEY", "test-api-key")
+# Port 5433: the laia-test-postgres container from CLAUDE.md, which check.sh also uses.
 os.environ.setdefault(
     "DATABASE_URL",
-    "postgresql+asyncpg://laia:laia@localhost:5432/laia_test",
+    "postgresql+asyncpg://laia:laia@localhost:5433/laia_test",
 )
 os.environ.setdefault("LAIA_TIMEZONE", "America/Chicago")
 os.environ.setdefault("OLLAMA_BASE_URL", "http://localhost:11434")
@@ -22,11 +23,21 @@ os.environ.setdefault("OLLAMA_MODEL", "qwen2.5:7b")
 os.environ.setdefault("CONVERSATION_TTL_MINUTES", "15")
 os.environ.setdefault("LOG_LEVEL", "WARNING")
 
+import laia.chat.models  # noqa: F401  (registers the chat tables for create_all)
+from laia.chat.store import PostgresChatHistoryStore
 from laia.config import get_settings
 from laia.db import Base, get_session
 from laia.main import create_app
+from tests.db_guard import unsafe_test_database_reason
 
 get_settings.cache_clear()
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    # Before any test runs: the engine fixture drops every table in DATABASE_URL.
+    reason = unsafe_test_database_reason(os.environ["DATABASE_URL"])
+    if reason:
+        pytest.exit(reason, returncode=pytest.ExitCode.USAGE_ERROR)
 
 
 @pytest.fixture(scope="session")
@@ -56,6 +67,14 @@ async def session(engine) -> AsyncGenerator[AsyncSession, None]:
     async with factory() as sess:
         yield sess
         await sess.rollback()
+
+
+@pytest_asyncio.fixture
+async def chat_store(engine) -> PostgresChatHistoryStore:
+    """The real chat history store, bound to the test database."""
+    return PostgresChatHistoryStore(
+        async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+    )
 
 
 @pytest_asyncio.fixture

@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
+from datetime import datetime
 from typing import Any
 
+from sqlalchemy import update
+
 from laia.chat.debug_log import ChatDebugRecord
+from laia.chat.models import ChatConversationRow
+from laia.chat.store import PostgresChatHistoryStore
 from laia.services.ollama import ChatChunk, ChatMessage
 
 
@@ -60,3 +65,23 @@ class MemoryRecorder:
 
     def record(self, entry: ChatDebugRecord) -> None:
         self.records.append(entry)
+
+
+async def seed_conversation(
+    store: PostgresChatHistoryStore,
+    conversation_id: str,
+    exchanges: Sequence[tuple[str, str]],
+    *,
+    updated_at: datetime | None = None,
+) -> None:
+    """Store (user, reply) pairs through the real append_exchange. `updated_at` pins the
+    conversation's position in the list, which quick successive writes could tie."""
+    for user_message, reply in exchanges:
+        await store.append_exchange(conversation_id, user_message, reply)
+    if updated_at is not None:
+        async with store._session_factory() as session, session.begin():
+            await session.execute(
+                update(ChatConversationRow)
+                .where(ChatConversationRow.id == conversation_id)
+                .values(updated_at=updated_at)
+            )

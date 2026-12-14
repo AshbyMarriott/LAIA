@@ -8,7 +8,8 @@
     { "key": "baseUrl", "value": "http://127.0.0.1:8000" },
     { "key": "apiKey", "value": "dev-api-key-change-me" },
     { "key": "eventId", "value": "" },
-    { "key": "conversationId", "value": "" }
+    { "key": "conversationId", "value": "" },
+    { "key": "chatConversationId", "value": "" }
   ],
   "item": [
     {
@@ -150,6 +151,58 @@
           "raw": "{\n  \"conversation_id\": null,\n  \"message\": \"Create a dentist appointment next Tuesday at 2pm\"\n}"
         },
         "url": "{{baseUrl}}/api/assistant/chat"
+      }
+    },
+    {
+      "name": "General chat",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "if (pm.response.code === 200) {",
+              "  pm.collectionVariables.set('chatConversationId', pm.response.json().conversation_id);",
+              "}"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "X-API-Key", "value": "{{apiKey}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"conversation_id\": null,\n  \"message\": \"Explain what a vector database is in two sentences\",\n  \"think\": false\n}"
+        },
+        "url": "{{baseUrl}}/api/chat"
+      }
+    },
+    {
+      "name": "List chat conversations",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "X-API-Key", "value": "{{apiKey}}" }],
+        "url": "{{baseUrl}}/api/chat/conversations?limit=50"
+      }
+    },
+    {
+      "name": "Get chat conversation",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "X-API-Key", "value": "{{apiKey}}" }],
+        "url": "{{baseUrl}}/api/chat/conversations/{{chatConversationId}}"
+      }
+    },
+    {
+      "name": "Delete chat conversation",
+      "request": {
+        "method": "DELETE",
+        "header": [{ "key": "X-API-Key", "value": "{{apiKey}}" }],
+        "url": "{{baseUrl}}/api/chat/conversations/{{chatConversationId}}"
       }
     },
     {

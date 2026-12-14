@@ -10,6 +10,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from alembic import context
+from laia.chat.models import ChatConversationRow, ChatMessageRow  # noqa: F401
 from laia.config import get_settings
 from laia.db import Base
 from laia.models import Event  # noqa: F401

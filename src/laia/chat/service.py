@@ -53,6 +53,11 @@ class ChatCompleted:
     reply: str
     # The reply hit CHAT_MAX_TOKENS and was cut off. It is still returned and stored.
     truncated: bool = False
+    # Ids of the stored messages. None only in events built by hand.
+    user_message_id: uuid.UUID | None = None
+    message_id: uuid.UUID | None = None
+    # The thinking trace, as stored: None when there was none or CHAT_STORE_REASONING is off.
+    reasoning: str | None = None
 
 
 ChatEvent = ChatStarted | ChatDelta | ChatCompleted
@@ -60,6 +65,10 @@ ChatEvent = ChatStarted | ChatDelta | ChatCompleted
 
 def new_conversation_id() -> str:
     return f"chat_{uuid.uuid4().hex[:12]}"
+
+
+def _ms_since(start: float) -> int:
+    return int((time.perf_counter() - start) * 1000)
 
 
 class ChatService:
@@ -101,7 +110,9 @@ class ChatService:
         parts: list[str] = []
         thinking: list[str] = []
         try:
+            store_started = time.perf_counter()
             stored = await self._store.recent_turns(cid, self._settings.history_turns)
+            record.history_ms = _ms_since(store_started)
             system_prompt = self._settings.rendered_system_prompt()
             history = fit_history(stored, system_prompt, message, self._settings.prompt_budget())
             messages = [
@@ -123,9 +134,8 @@ class ChatService:
                 think=use_think,
                 num_predict=self._settings.max_tokens,
             ):
-                # Kept only in the debug log for now. Planned: store it with the reply in
-                # database history for a "View reasoning" option, never in the context sent
-                # back to the model.
+                # Stored with the reply for "View reasoning" (CHAT_STORE_REASONING), and never
+                # part of the context sent back to the model.
                 if chunk.thinking:
                     thinking.append(chunk.thinking)
                 if chunk.content:
@@ -147,11 +157,28 @@ class ChatService:
                     detail += " (it was still thinking; raise CHAT_MAX_TOKENS)"
                 raise OllamaError(detail)
 
-            await self._store.append_exchange(cid, message, reply, truncated=truncated)
+            reasoning = "".join(thinking).strip() if self._settings.store_reasoning else ""
+            store_started = time.perf_counter()
+            exchange = await self._store.append_exchange(
+                cid,
+                message,
+                reply,
+                truncated=truncated,
+                reasoning=reasoning or None,
+                model=record.model,
+            )
+            record.store_ms = _ms_since(store_started)
             record.outcome = "truncated" if truncated else "completed"
-            record.latency_ms = int((time.perf_counter() - started) * 1000)
+            record.latency_ms = _ms_since(started)
             self._log_reply(record, len(reply), sum(map(len, thinking)))
-            yield ChatCompleted(conversation_id=cid, reply=reply, truncated=truncated)
+            yield ChatCompleted(
+                conversation_id=cid,
+                reply=reply,
+                truncated=truncated,
+                user_message_id=exchange.user_message_id,
+                message_id=exchange.assistant_message_id,
+                reasoning=reasoning or None,
+            )
         except ChatInputTooLong:
             record.outcome = "too_long"
             raise
@@ -165,7 +192,7 @@ class ChatService:
             record.reply = "".join(parts)
             record.thinking = "".join(thinking)
             if record.latency_ms is None:
-                record.latency_ms = int((time.perf_counter() - started) * 1000)
+                record.latency_ms = _ms_since(started)
             self._recorder.record(record)
 
     def _log_reply(self, record: ChatDebugRecord, reply_chars: int, thinking_chars: int) -> None:
@@ -173,7 +200,8 @@ class ChatService:
         log(
             "chat_reply conversation_id=%s history_turns=%s history_dropped=%s think=%s "
             "thinking_chars=%s reply_chars=%s done_reason=%s truncated=%s "
-            "estimated_prompt_tokens=%s prompt_tokens=%s output_tokens=%s latency_ms=%s",
+            "estimated_prompt_tokens=%s prompt_tokens=%s output_tokens=%s latency_ms=%s "
+            "history_ms=%s store_ms=%s",
             record.conversation_id,
             record.history_turns,
             record.history_dropped,
@@ -186,6 +214,8 @@ class ChatService:
             record.prompt_tokens,
             record.output_tokens,
             record.latency_ms,
+            record.history_ms,
+            record.store_ms,
         )
 
     async def reply(
